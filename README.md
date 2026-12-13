@@ -1,0 +1,108 @@
+# Chosti Disk Cleanup
+
+A small Windows program that scans a drive or folder, suggests files you can
+delete, and lets you clean them up. Files are grouped **by category**, and
+sorted **by size** within each category, with the biggest first.
+
+## Running it
+
+1. Install Python 3 from https://www.python.org/downloads/ (tick **"Add python.exe to PATH"**).
+   Nothing else is needed: it uses only Python's built-in libraries.
+2. Double-click **`Chosti Disk Cleanup.bat`**, or run `python disk_cleanup.py`.
+   - To also clean Windows Update leftovers, `C:\Windows\Temp` and system logs,
+     right-click `Chosti Disk Cleanup.bat` and choose **Run as administrator**.
+
+## How to use
+
+1. Pick a drive (or **Browse...** to a folder) and press **Scan**.
+2. Open a category with the arrow to see its files. Tick files by clicking the ☐ box
+   (or select rows and press **Space**). Ticking a category ticks everything in it.
+   **Tick all 'Safe' categories** is the one-click option.
+3. Double-click a file to show it in Explorer. Right-click it to open it or copy its path.
+4. Press **Clean ticked files**. By default files go to the **Recycle Bin**, so you
+   can still restore them. Empty the Recycle Bin to actually free the space.
+
+## Categories
+
+| Category | Risk | What it finds |
+|---|---|---|
+| Temporary files | Safe | Anything in `Temp`/`tmp` folders, `.tmp .partial`, `~$` Office lock files, `Thumbs.db` |
+| Browser caches | Safe | Edge, Chrome, Firefox... Not history, cookies or passwords |
+| Game launcher caches | Safe | Steam, Epic, Ubisoft, GOG... Not games or saves |
+| Graphics shader caches | Safe | Rebuilt automatically; games may stutter at first |
+| Developer package caches | Safe | pip, NuGet, npm, Python `__pycache__`... |
+| Other app caches | Safe | Cache folders of all other programs, Explorer thumbnail cache |
+| Windows Update leftovers | Safe | `C:\Windows\SoftwareDistribution\Download` (needs administrator) |
+| Crash dumps | Safe | `.dmp`, crash-dump folders and `C:\Windows\MEMORY.DMP`. Keep them while investigating a crash |
+| Logs | Safe | `.log`, `C:\Windows\Logs`, OneDrive logs, Windows event logs with nothing new for 30 days (deleting those needs administrator) |
+| Old installers & app versions | Safe | Installers of programs not found on this PC, old NVIDIA downloads, old Discord versions |
+| Clipchamp videos & projects | Review | Better removed inside Clipchamp; deleting the files can break projects |
+| Duplicate files | Review | Identical content. The newest (most recently modified) copy is kept and not listed; the older copies are listed |
+| Installers & archives | Review | `.msi .iso .msix ...` anywhere, plus `.exe .zip .rar .7z` in Downloads |
+| Steam leftovers | Review | Games downloaded with Steam's console, folders of games no longer installed, game files copied to the wrong folder. Grouped, so you can tick each one separately |
+| Old downloads | Review | Files in Downloads neither changed nor created on this PC for 90 days. May include unpacked mods or documents |
+| Windows setup logs | Review | `C:\Windows\Panther`. Keep until you are happy with the latest Windows update |
+| Driver installer leftovers | Review | `C:\NVIDIA`, `C:\AMD`, `C:\Intel`. A driver repair may ask for them |
+| Leftovers of removed apps | Review | Folders of programs that are gone, or that match no installed app and have not changed for 180 days. A guess, so check them |
+| Office add-in files | Review | Extras that run inside Word, Excel, Outlook... Office downloads the ones it needs again |
+| Edge browser data (not cache) | Careful | Extensions, website data, profile backups. Never your current passwords, cookies, history or bookmarks |
+| OneDrive files | (shown only) | Never deletable here: that would also delete them from the cloud. Use "Free up space" in Explorer |
+| Installers of installed apps | Careful | Some programs need their installer to uninstall cleanly |
+| Backup copies | Review | `.bak .old`. Some are the only backup of a save game or settings file |
+| App data in cache-like folders | Careful | Looks like cache or logs but may be real data: Store apps' `LocalCache`, cache folders outside the usual app locations (such as a mod manager's downloads), website data and sign-ins, small databases |
+| Large files | Careful | Bigger than the size you set (default 500 MB) |
+| Old files | Careful | Not changed for N days (default 2 years) and at least the size you set (default 50 MB) |
+| Windows Defender files | Dangerous | Your antivirus' own files. Listed for information only: do not delete |
+
+## The other tabs
+
+- **Apps & games** lists installed programs and games (Windows, Steam, Epic, Microsoft Store/Xbox), biggest
+  first. **Uninstall...** asks you, then opens the app's own uninstaller, its launcher or Windows Settings. It
+  warns you when other apps or games are inside the same folder.
+- **Where is my space?** accounts for all the space used on a drive. It matches every folder to an installed
+  app, Windows or your own files, and puts what nothing explains at the top: forgotten Steam downloads, what
+  uninstalled games left behind, folders of removed programs. It also says when a game's folder holds much more than
+  its launcher reports. **Remove...** works only for Steam leftovers (console downloads, folders of games that are no
+  longer installed, game files copied to the wrong folder). It asks first, and says when they cannot go to the Recycle Bin.
+- **All folders by size** shows every folder and big file on the chosen drive or folder by size, including Windows
+  and Program Files. It is for looking only: nothing can be deleted there.
+
+## Built-in safety
+
+- It never scans `C:\Windows` (except the junk folders above), `Program Files`,
+  `ProgramData\Package Cache`, `System Volume Information`, the Recycle Bin, `Windows.old`,
+  `.git` folders, or `pagefile.sys` and `hiberfil.sys`.
+- It doesn't follow junctions or symlinks, and it skips OneDrive "online-only" files
+  and OneDrive folders, since deleting those would delete them from the cloud too.
+- Nothing is deleted until you tick it **and** confirm.
+- The top right shows how much is in the Recycle Bin (all drives). **Empty...** deletes it for good, after
+  asking you.
+- Before each scan, a "Before you scan" window names the browsers and game launchers that are still
+  open and gives a few tips. **Close them for me** asks those programs to close normally; it only forces one to close
+  if you agree. You can turn it off there; the **Tips** button brings it back.
+- If the ticked files do not fit in the Recycle Bin, nothing is deleted until you choose: delete them
+  permanently, or go back and tick fewer.
+- Files that are in use are skipped, and you get a list of them at the end.
+- Files that cannot go to the Recycle Bin (path of 260 characters or more, too big for the Bin, or
+  on a drive without one) are left alone and listed at the end with the reason.
+
+To remove `Windows.old` (a previous Windows version), use Windows' own
+*Settings → System → Storage → Temporary files*.
+
+## Log file (for diagnosing problems)
+
+Everything the program does is written to `logs\chosti_disk_cleanup.log`, next to
+`disk_cleanup.py`. Click **Open log** in the app to find it. If that folder can't be
+written to, the log goes to `%LOCALAPPDATA%\ChostiDiskCleanup\logs` instead.
+
+The log records:
+- **Start-up:** version, Python, Windows version, whether you're running as administrator.
+- **Each scan:** folder, options, duration, what was skipped and why, folders that couldn't
+  be read, every duplicate set (which copy is kept), and totals per category.
+- **Each clean-up:** every file deleted or sent to the Recycle Bin, and every failure with
+  its reason (for example "in use" or "Permission denied").
+- **Crashes:** any error, with its full technical details (traceback).
+
+**Detailed log** (on by default) adds the per-folder and per-duplicate lines. Turn it off
+for smaller logs. The log rotates automatically: at most 5 files of 5 MB each.
+If something goes wrong, send the log file.

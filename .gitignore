@@ -1,0 +1,6 @@
+# private or generated
+logs/
+settings.json
+__pycache__/
+CLAUDE.md
+.claude/
