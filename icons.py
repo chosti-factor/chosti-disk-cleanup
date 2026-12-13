@@ -83,16 +83,18 @@ def _rgb(color):
     return bytes.fromhex(color[1:])
 
 
-def get(name, size, color=BLUE, gap=0):
-    """PhotoImage, or '' when there is no icon font. gap: empty space before the text next to it."""
+def get(name, size, color=BLUE, gap=0, drop=0):
+    """PhotoImage, or '' when there is no icon font. gap: empty space before the text next to it.
+    drop: pixels to move the drawing down, to line it up with the letters."""
     global _font
-    key = (name, size, color, gap)
+    key = (name, size, color, gap, drop)
     if key not in _made:
         _made[key] = ""
         try:
             for font in ([_font] if _font else FONTS) if os.name == "nt" else ():
                 mask = _mask(GLYPHS[name], size, font)
                 if mask:
+                    mask = bytes(drop * size) + mask[:(size - drop) * size]
                     _font, rgb = font, _rgb(color)
                     _made[key] = tk.PhotoImage(data=_png(size, b"".join(rgb + bytes((a,)) for a in mask), gap))
                     break
@@ -108,6 +110,63 @@ def put(button, name, size, color=BLUE, text=True):
     if img:
         button.configure(image=(img, "disabled", get(name, size, GREY, gap)), compound="left" if text else "image")
     return button
+
+
+class ActionButton(tk.Button):
+    """A filled button for what starts something (blue) or stops it (red). Grey while it cannot be used.
+
+    It turns red by itself when its text becomes "Stop". Windows' own ttk buttons cannot be filled.
+    """
+    FILL = {"start": ("#0067c0", "#1a76c8"), "stop": ("#c42b1c", "#d13f31")}      # normal, mouse over it
+
+    def __init__(self, parent, text, command, icon, font, size, state="normal"):
+        self._icon, self._size, self._over, self._off, self._text_font = icon, size, False, state == "disabled", font
+        super().__init__(parent, text=text, font=font, relief="flat", borderwidth=0, highlightthickness=2,
+                         highlightcolor="#000000", command=lambda: None if self._off else command())
+        self.bind("<Enter>", lambda e: self._hover(True))
+        self.bind("<Leave>", lambda e: self._hover(False))
+        self.resize(size)
+
+    def _hover(self, over):
+        self._over = over
+        self._paint()
+
+    def resize(self, size):
+        self._size = size
+        self._paint()
+
+    # Tk draws a pale patch behind the icon of a disabled button, so "disabled" is done here instead
+    def configure(self, cnf=None, **kw):
+        if "state" in kw:
+            self._off = str(kw.pop("state")) == "disabled"
+        out = super().configure(cnf, **kw) if cnf or kw else None
+        self._paint()
+        return out
+    config = configure
+
+    def cget(self, key):
+        return ("disabled" if self._off else "normal") if key == "state" else super().cget(key)
+    __getitem__ = cget
+
+    def _paint(self):
+        stop = self.cget("text") == "Stop"
+        normal, over = self.FILL["stop" if stop else "start"]
+        fill = "#dedede" if self._off else over if self._over else normal
+        ink = "#8a8a8a" if self._off else "#ffffff"
+        # Tk puts padx at both sides AND between icon and text, so padx is the small gap in the middle and the
+        # room at the sides comes from the width. Icon and text then sit in the middle together.
+        font, gap = self._text_font, self._size // 3
+        line = font.metrics("linespace")
+        img = get("stop" if stop else self._icon, self._size, GREY if self._off else ink,
+                  drop=round(line * 0.06))                     # letters sit a little below the middle of their line
+        if img:
+            super().configure(width=self._size + gap + font.measure(self.cget("text")) + 2 * self._size,
+                              height=max(line, self._size) + self._size, padx=gap, pady=0)
+        else:
+            super().configure(width=0, height=0, padx=self._size, pady=self._size // 2)
+        super().configure(background=fill, activebackground=fill if self._off else over, foreground=ink,
+                          activeforeground=ink, image=img or "", compound="left", highlightbackground=fill,
+                          cursor="" if self._off else "hand2", takefocus=not self._off)
 
 
 def app_icon(size=64):

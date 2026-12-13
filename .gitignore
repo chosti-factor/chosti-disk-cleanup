@@ -1,6 +1,7 @@
 # private or generated
 logs/
 settings.json
+duplicate_checks.json*
 __pycache__/
 CLAUDE.md
 RESEARCH.md

@@ -22,6 +22,8 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+import speed
+
 IS_WIN = os.name == "nt"
 if IS_WIN:
     import winreg
@@ -327,7 +329,7 @@ class AppsTab(ttk.Frame):
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, app.sc(4)))
-        self.load_btn = app.icon(ttk.Button(bar, text="List installed apps", command=self.load), "apps")
+        self.load_btn = app.action(bar, "List installed apps", self.load, "apps")
         self.load_btn.pack(side="left")
         ttk.Label(bar, text="Find:").pack(side="left", padx=(app.sc(12), 4))
         self.filter = tk.StringVar()
@@ -496,6 +498,33 @@ def store_folders(parent):
     return sorted(p for p in found if os.path.normcase(os.path.dirname(p)) == want and os.path.isdir(p))
 
 
+LINKED = re.compile(r"^[a-z]:\\(windows|program files|program files \(x86\)|programdata\\microsoft)(\\|$)", re.I)
+
+
+def _read_folder(path):
+    """(folders, files) in a folder: [path], [(path, size on disk, file number if it has several names else 0)]"""
+    check_links = os.name == "nt" and LINKED.match(path)
+    folders, files = [], []
+    for e in speed.list_folder(path):
+        try:
+            st = e.stat(follow_symlinks=False)
+            if e.is_dir(follow_symlinks=False):
+                if not is_link(st) or is_cloud_folder(st):      # only measured here, never deleted
+                    folders.append(e.path)
+            elif not is_cloud(st):
+                number = 0
+                if check_links and st.st_size > 4096:
+                    try:
+                        full = os.stat(e.path, follow_symlinks=False)
+                        number = full.st_ino if full.st_nlink > 1 else 0
+                    except OSError:
+                        pass
+                files.append((e.path, disk_size(e.path, st), number))
+        except OSError:
+            continue
+    return folders, files
+
+
 def measure(root, cancel, progress):
     """Tree of folder sizes below root. Reads names and sizes only.
 
@@ -503,53 +532,39 @@ def measure(root, cancel, progress):
     is read last, so such files count for the place that uses them.
     """
     top = Node(root)
-    order, stack, files, seen = [], [top], 0, set()
-    linked = re.compile(r"^[a-z]:\\(windows|program files|program files \(x86\)|programdata\\microsoft)(\\|$)", re.I)
-    while stack:
-        if cancel.is_set():
-            return None
-        n = stack.pop()
-        order.append(n)
-        check_links = os.name == "nt" and linked.match(n.path)
-        try:
-            with os.scandir(n.path) as it:
-                for e in it:
-                    try:
-                        st = e.stat(follow_symlinks=False)
-                        if e.is_dir(follow_symlinks=False):
-                            if not is_link(st) or is_cloud_folder(st):      # only measured here, never deleted
-                                child = Node(e.path, n)
-                                n.folders.append(child)
-                                if e.name.lower() == "winsxs":
-                                    stack.insert(0, child)
-                                else:
-                                    stack.append(child)
-                        elif not is_cloud(st):
-                            n.files += 1
-                            files += 1
-                            if check_links and st.st_size > 4096:
-                                try:
-                                    full = os.stat(e.path, follow_symlinks=False)
-                                except OSError:
-                                    full = None
-                                if full and full.st_nlink > 1:
-                                    if full.st_ino in seen:
-                                        continue
-                                    seen.add(full.st_ino)
-                            size = disk_size(e.path, st)
-                            n.size += size
-                            if size >= BIG_FILE:
-                                n.big.append((e.path, size))
-                    except OSError:
+    order, count, seen = [], 0, set()
+    with speed.Pool(_read_folder, min(speed.threads_for(root), speed.READERS)) as reader:      # reads folders ahead
+        stack = [(top, reader.add(root))]
+        while stack:
+            if cancel.is_set():
+                return None
+            n, job = stack.pop()
+            order.append(n)
+            try:
+                folders, files = reader.get(job)
+            except OSError:
+                n.denied, files = True, []
+                folders = store_folders(n.path) if os.name == "nt" and \
+                    os.path.basename(n.path).lower() == "windowsapps" else []
+            for path in folders:
+                child = Node(path, n)
+                n.folders.append(child)
+                item = (child, reader.add(path))
+                if os.path.basename(path).lower() == "winsxs":
+                    stack.insert(0, item)
+                else:
+                    stack.append(item)
+            for path, size, number in files:
+                n.files += 1
+                count += 1
+                if number:
+                    if number in seen:
                         continue
-        except OSError:
-            n.denied = True
-            if os.name == "nt" and os.path.basename(n.path).lower() == "windowsapps":
-                for path in store_folders(n.path):
-                    child = Node(path, n)
-                    n.folders.append(child)
-                    stack.append(child)
-        progress(f"Measuring... {files:,} files   {n.path}")
+                    seen.add(number)
+                n.size += size
+                if size >= BIG_FILE:
+                    n.big.append((path, size))
+            progress(f"Measuring... {count:,} files   {n.path}")
     for n in reversed(order):          # children come after their parent in 'order'
         if n.parent:
             n.parent.size += n.size
@@ -565,7 +580,7 @@ class SpaceTab(ttk.Frame):
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, app.sc(4)))
-        self.load_btn = app.icon(ttk.Button(bar, text="Measure this drive or folder", command=self.load), "folders")
+        self.load_btn = app.action(bar, "Measure this drive or folder", self.load, "folders")
         self.load_btn.pack(side="left")
         self.info = tk.StringVar(value="Shows what uses the space in the drive or folder chosen above. "
                                        "For looking only: nothing can be deleted here.")

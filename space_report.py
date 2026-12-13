@@ -553,7 +553,7 @@ class ReportTab(ttk.Frame):
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, app.sc(4)))
-        self.load_btn = app.icon(ttk.Button(bar, text="Explain this drive", command=self.load), "chart")
+        self.load_btn = app.action(bar, "Explain this drive", self.load, "chart")
         self.load_btn.pack(side="left")
         self.info = tk.StringVar(value="Accounts for all the space used on the drive chosen above, including what no "
                                        "installed app explains.")

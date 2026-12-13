@@ -15,7 +15,6 @@ button in the app to find it.
 """
 
 import ctypes
-import hashlib
 import json
 import logging
 import logging.handlers
@@ -40,12 +39,13 @@ import icons
 import installers
 import space_report
 import space_view
+import speed
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Chosti Disk Cleanup"
-APP_VERSION = "1.16"
+APP_VERSION = "1.17"
 FROZEN = getattr(sys, "frozen", False)      # running as the single .exe made by build_exe.py
 # The .exe unpacks itself into a folder in Temp while it runs. Never offer that folder, or the .exe, for deletion.
 OWN_FILES = {os.path.normcase(os.path.realpath(p)) for p in (getattr(sys, "_MEIPASS", ""), sys.executable) if p} if FROZEN else set()
@@ -360,6 +360,11 @@ class Scanner:
         return False
 
     def _run(self):
+        self.threads = speed.threads_for(self.root)
+        with speed.Pool(speed.list_folder, min(self.threads, speed.READERS)) as reader:      # reads folders ahead
+            self._walk(reader)
+
+    def _walk(self, reader):
         o = self.opts
         now = time.time()
         large_b = o["large_mb"] * 1024 * 1024
@@ -434,8 +439,8 @@ class Scanner:
                     extra.append(p)
             root_left = next((t for p, t in left_dirs.items() if here.startswith(p + "\\")), None)
 
-        stack = [(self.root, root_flags, root_left)]
-        stack += [(p, 0, left_dirs[os.path.normcase(p)]) for p in extra]
+        stack = [(self.root, root_flags, root_left, reader.add(self.root))]
+        stack += [(p, 0, left_dirs[os.path.normcase(p)], reader.add(p)) for p in extra]
         n_files = n_bytes = n_errors = 0
         last_report = 0.0
 
@@ -444,7 +449,7 @@ class Scanner:
                 log.info("scan stopped by user after %d files", n_files)
                 self.q.put(("cancelled",))
                 return
-            d, flags, title = stack.pop()
+            d, flags, title, job = stack.pop()
             kind = cache_kind(d) if flags & F_CACHE and IS_WIN else "cache"
             d_low = os.path.normcase(d) + os.sep
             special = apps.folder(d) if apps else None
@@ -453,13 +458,13 @@ class Scanner:
             in_edge = "\\microsoft\\edge\\user data\\" in d_low
             in_updater = "-updater\\" in d_low or "\\downloaded installations\\" in d_low
             try:
-                it = os.scandir(d)
+                entries = reader.get(job)
             except OSError as exc:
                 n_errors += 1
                 log.debug("cannot open folder %s (%s)", d, exc.strerror or exc)
                 continue
-            with it:
-                for e in it:
+            if entries:
+                for e in entries:
                     try:
                         if e.is_symlink():
                             continue
@@ -481,7 +486,7 @@ class Scanner:
                                         if os.path.isdir(sp):
                                             sp = os.path.realpath(sp)    # some people link these to another drive
                                             log.info("including Windows junk folder %s", sp)
-                                            stack.append((sp, f, None))
+                                            stack.append((sp, f, None, reader.add(sp)))
                                     for sub, junk_cat in WINDOWS_JUNK_FILES:
                                         sp = os.path.join(e.path, sub)
                                         try:
@@ -498,7 +503,7 @@ class Scanner:
                                 log.debug("skipping other drive mounted at %s", e.path)
                                 continue
                             stack.append((e.path, dir_flags(name_l, flags) | driver_flag(e.path, name_l),
-                                          title or left_dirs.get(os.path.normcase(e.path))))
+                                          title or left_dirs.get(os.path.normcase(e.path)), reader.add(e.path)))
                             continue
                         if not stat.S_ISREG(st.st_mode) or attrs & CLOUD_ONLY:
                             continue   # cloud-only OneDrive files use no disk space
@@ -629,78 +634,66 @@ class Scanner:
         self.q.put(("done", results, n_files, n_bytes, n_errors))
 
     # -- duplicate detection: size -> partial hash -> full hash ------------
-    def _hash(self, path, partial):
-        h = hashlib.blake2b(digest_size=20)
-        try:
-            with open(path, "rb") as f:
-                if partial:
-                    h.update(f.read(65536))
-                    try:
-                        f.seek(-65536, os.SEEK_END)
-                    except OSError:
-                        pass
-                    h.update(f.read(65536))
-                else:
-                    while True:
-                        if self.cancel.is_set():
-                            return None
-                        chunk = f.read(1 << 20)
-                        if not chunk:
-                            break
-                        h.update(chunk)
-        except OSError as exc:
-            log.debug("cannot read for duplicate check: %s (%s)", path, exc)
-            return None
-        return h.digest()
-
     def _find_dupes(self, recs):
         """Return {redundant_rec: path_of_kept_copy}, or None if cancelled."""
+        folder = os.path.dirname(_settings_path() or "")
+        memory = speed.HashMemory(os.path.join(folder, "duplicate_checks.json") if folder else None)
+        try:
+            return self._compare(recs, memory)
+        finally:
+            memory.save()
+
+    def _hash_all(self, recs, partial, memory, what):
+        """{rec: hash} for the files that can be read. None if cancelled."""
+        out, total, last_report = {}, len(recs), 0.0
+        with speed.Pool(lambda r: None if self.cancel.is_set() else memory.hash(r.path, partial, self.cancel),
+                        self.threads) as pool:
+            for i, (r, h) in enumerate(zip(recs, pool.map(recs))):
+                if self.cancel.is_set():
+                    return None
+                if h:
+                    out[r] = h
+                t = time.time()
+                if t - last_report > 0.15:
+                    last_report = t
+                    self.q.put(("phase", f"Checking for duplicates ({what})... {i:,} / {total:,} files"))
+        return out
+
+    def _compare(self, recs, memory):
+        def alike(groups, hashes):
+            """Splits groups by hash and keeps those with two or more files."""
+            out = []
+            for g in groups:
+                by_hash = defaultdict(list)
+                for r in g:
+                    if r in hashes:
+                        by_hash[hashes[r]].append(r)
+                out += [s for s in by_hash.values() if len(s) > 1]
+            return out
+
+        t0 = time.time()
         by_size = defaultdict(list)
         for r in recs:
             by_size[r.size].append(r)
         groups = [g for g in by_size.values() if len(g) > 1]
-        total = sum(len(g) for g in groups)
-        done = n_sets = 0
-        last_report = 0.0
-        redundant = {}
         log.info("duplicate check: %d candidate files, %d share a size with another file",
-                 len(recs), total)
-        for g in groups:
-            if self.cancel.is_set():
+                 len(recs), sum(len(g) for g in groups))
+        for partial, what in ((True, "quick look"), (False, "full comparison")):
+            hashes = self._hash_all([r for g in groups for r in g], partial, memory, what)
+            if hashes is None:
                 return None
-            by_partial = defaultdict(list)
-            for r in g:
-                h = self._hash(r.path, True)
-                if h:
-                    by_partial[h].append(r)
-            for sub in by_partial.values():
-                if len(sub) < 2:
-                    continue
-                by_full = defaultdict(list)
-                for r in sub:
-                    h = self._hash(r.path, False)
-                    if self.cancel.is_set():
-                        return None
-                    if h:
-                        by_full[h].append(r)
-                for same in by_full.values():
-                    if len(same) < 2:
-                        continue
-                    # keep the most recently modified copy, list the older ones
-                    same.sort(key=lambda r: (-r.mtime, r.path))
-                    keep = same[0]
-                    n_sets += 1
-                    log.debug("duplicate set (%s each): keep %s | extras: %s", human(keep.size),
-                              keep.path, "; ".join(r.path for r in same[1:]))
-                    for r in same[1:]:
-                        redundant[r] = keep.path
-            done += len(g)
-            t = time.time()
-            if t - last_report > 0.15:
-                last_report = t
-                self.q.put(("phase", f"Checking for duplicates... {done:,} / {total:,} files"))
-        log.info("duplicate check done: %d sets, %d extra copies (%s)", n_sets, len(redundant),
-                 human(sum(r.size for r in redundant)))
+            groups = alike(groups, hashes)
+        redundant = {}
+        for same in groups:
+            # keep the most recently modified copy, list the older ones
+            same.sort(key=lambda r: (-r.mtime, r.path))
+            keep = same[0]
+            log.debug("duplicate set (%s each): keep %s | extras: %s", human(keep.size),
+                      keep.path, "; ".join(r.path for r in same[1:]))
+            for r in same[1:]:
+                redundant[r] = keep.path
+        log.info("duplicate check done in %.1fs: %d sets, %d extra copies (%s), %d answers remembered from before",
+                 time.time() - t0, len(groups), len(redundant), human(sum(r.size for r in redundant)), memory.hits)
         return redundant
 
 
@@ -1210,6 +1203,7 @@ class App:
         root.title(APP_NAME + ("" if is_admin() else "  (not administrator - some folders are skipped)"))
         # sizes below are for a 100% display; sc() scales them (e.g. x2.25 at 225%)
         self.screen_scale = self.scale = max(1.0, root.winfo_fpixels("1i") / 96) if IS_WIN else 1.0
+        self.actions = []        # the filled buttons, resized together with the rest
         self.iconed = []         # [(button, icon name, colour, has text)], redrawn when the size changes
 
         self.q = queue.Queue()
@@ -1244,19 +1238,30 @@ class App:
         self.iconed.append((button, name, color, text))
         return icons.put(button, name, self.sc(15), color, text)
 
+    def action(self, parent, text, command, icon, state="normal"):
+        """A filled button for something that starts or stops work."""
+        self.actions = [b for b in self.actions if b.winfo_exists()]
+        self.actions.append(icons.ActionButton(parent, text, command, icon, self.bold, self.sc(16), state))
+        return self.actions[-1]
+
     def _on_function(self, _event=None):
         """A function was chosen: light up its button and show the drive row only where it matters."""
         page = self.tabs.select()
         self.function.set(self.tabs.index(page))
+        self._draw_function_icons()
         if IS_WIN and page == str(self.apps_tab):        # apps are listed for all drives at once
             self.drive_row.pack_forget()
         elif not self.drive_row.winfo_manager():
             self.drive_row.pack(fill="x", padx=6, pady=4, before=self.tabs)
 
     def _draw_function_icons(self):
-        for btn, name in self.function_btns:
-            img = icons.get(name, self.sc(22), gap=self.sc(8))
-            btn.configure(image=img, compound="left", padx=self.sc(8), pady=self.sc(7))
+        for i, (btn, name) in enumerate(self.function_btns):
+            color = "#ffffff" if i == self.function.get() else "#00396b"
+            btn.configure(image=icons.get(name, self.sc(28), color, self.sc(10)), compound="left", foreground=color,
+                          activeforeground=color, padx=self.sc(8), pady=self.sc(14),
+                          activebackground="#00497f" if i == self.function.get() else "#b5d6f2")
+        self.title_label.pack_configure(pady=(self.sc(14), self.sc(10)))
+        self.chooser.pack_configure(pady=(0, self.sc(14)))
 
     def _size_window(self):
         """Open big enough that every button shows, but never bigger than the screen."""
@@ -1286,7 +1291,7 @@ class App:
         if self.drive_row not in parts:
             parts.append(self.drive_row)
         return (max(w.winfo_reqwidth() for w in parts) + 12,
-                sum(w.winfo_reqheight() + 8 for w in parts) + self.sc(180))
+                sum(w.winfo_reqheight() + 8 for w in parts) + self.sc(180 + 38))      # 38: around the function buttons
 
     def set_zoom(self, percent, save=True):
         """Makes all text, buttons and icons bigger or smaller. Stops at what fits on the screen."""
@@ -1325,6 +1330,9 @@ class App:
         self.iconed = [i for i in self.iconed if i[0].winfo_exists()]
         for button, name, color, text in self.iconed:
             icons.put(button, name, self.sc(15), color, text)
+        for button in self.actions:
+            if button.winfo_exists():
+                button.resize(self.sc(16))
         self._draw_function_icons()
         trees = [self.tree] + [t.tree for t in (getattr(self, n, None) for n in ("apps_tab", "report_tab", "space_tab")) if t]
         for tree in trees:
@@ -1422,29 +1430,32 @@ class App:
         self.bold.configure(weight="bold")
         self.title = f.copy()
         self.title.configure(size=14, weight="bold")
+        self.large = f.copy()
+        self.large.configure(size=12, weight="bold")
         self.huge = f.copy()
         self.huge.configure(size=18, weight="bold")
         self.font_sizes = [(font, font.cget("size")) for font in
                            [tkfont.nametofont(n) for n in tkfont.names() if n.startswith("Tk") and n != "TkIconFont"]
-                           + [self.bold, self.title, self.huge]]
+                           + [self.bold, self.title, self.large, self.huge]]
         self._set_style_sizes()
 
     def _build_ui(self):
         pad = dict(padx=6, pady=4)
 
         # 1. what do you want to do?
-        ttk.Label(self.root, text="What do you want to do?", font=self.title).pack(pady=(10, 4))
-        chooser = ttk.Frame(self.root)
-        chooser.pack(fill="x", **pad)
+        self.title_label = ttk.Label(self.root, text="What do you want to do?", font=self.title)
+        self.title_label.pack()
+        chooser = self.chooser = ttk.Frame(self.root)
+        chooser.pack(fill="x", padx=6)
         self.function = tk.IntVar(value=0)
         self.function_btns = []
         for i, (name, label) in enumerate(FUNCTIONS if IS_WIN else (FUNCTIONS[0], FUNCTIONS[3])):
             btn = tk.Radiobutton(chooser, text=label, variable=self.function, value=i, indicatoron=False,
-                                 command=lambda: self.tabs.select(self.function.get()), font=self.bold,
-                                 relief="flat", offrelief="flat", borderwidth=0, background="#ffffff",
-                                 selectcolor="#cce4f7", activebackground="#e5f1fb", cursor="hand2",
-                                 highlightthickness=1, highlightbackground="#c8c8c8", highlightcolor=icons.BLUE)
-            btn.grid(row=0, column=i, sticky="nsew", padx=4)
+                                 command=lambda: self.tabs.select(self.function.get()), font=self.large,
+                                 relief="flat", offrelief="flat", borderwidth=0, background="#cfe4f7",
+                                 selectcolor="#00396b", cursor="hand2",
+                                 highlightthickness=2, highlightbackground="#9cc5e8", highlightcolor="#000000")
+            btn.grid(row=0, column=i, sticky="nsew", padx=6)
             chooser.columnconfigure(i, weight=1, uniform="function")
             self.function_btns.append((btn, name))
 
@@ -1508,9 +1519,9 @@ class App:
         ttk.Label(opts, text="MB  (slower)").grid(row=0, column=10, sticky="w")
 
         opts.columnconfigure(11, weight=1)
-        self.scan_btn = self.icon(ttk.Button(opts, text="Scan", style="Big.TButton", command=self.start_scan), "scan")
-        self.scan_btn.grid(row=0, column=12, padx=(12, 2), pady=4)
-        self.cancel_btn = self.icon(ttk.Button(opts, text="Stop", command=self.stop, state="disabled"), "stop", "#c42b1c")
+        self.scan_btn = self.action(opts, "Scan", self.start_scan, "scan")
+        self.scan_btn.grid(row=0, column=12, padx=(12, 6), pady=6)
+        self.cancel_btn = self.action(opts, "Stop", self.stop, "stop", state="disabled")
         self.cancel_btn.grid(row=0, column=13, padx=(0, 6))
 
         # results
@@ -1572,18 +1583,18 @@ class App:
                                            "Space) then press 'Clean ticked files'. "
                                            "Double-click a file to show it in Explorer, right-click for more.")
         self.desc_label = ttk.Label(page, textvariable=self.desc_var, wraplength=self.sc(1150), justify="left")
-        self.desc_label.pack(fill="x", pady=4)
-
         bottom = ttk.Frame(page)
-        bottom.pack(fill="x", pady=4)
+        bottom.pack(side="bottom", fill="x", pady=4)
+        self.desc_label.pack(side="bottom", fill="x", pady=4)
+        mid.pack_forget()                   # the list comes last, so it shrinks before the buttons do
+        mid.pack(fill="both", expand=True)
         self.icon(ttk.Button(bottom, text="Tick all 'Safe' categories", command=self.tick_safe),
                   "tick", "#1a7f37").pack(side="left")
         self.icon(ttk.Button(bottom, text="Untick all", command=self.untick_all), "untick").pack(side="left", padx=4)
         self.sel_var = tk.StringVar(value="Nothing ticked")
         ttk.Label(bottom, textvariable=self.sel_var, font=self.bold).pack(side="left", padx=12)
 
-        self.delete_btn = self.icon(ttk.Button(bottom, text="Clean ticked files", style="Big.TButton",
-                                               command=self.delete_checked, state="disabled"), "clean")
+        self.delete_btn = self.action(bottom, "Clean ticked files", self.delete_checked, "clean", state="disabled")
         self.delete_btn.pack(side="right")
         self.mode = tk.StringVar(value="trash" if HAVE_TRASH else "permanent")
         ttk.Radiobutton(bottom, text="Delete permanently", value="permanent",
@@ -1801,7 +1812,7 @@ class App:
         def admin():
             if self.restart_as_admin(explain=True):
                 win.destroy()
-        first = icons.put(ttk.Button(foot, text="Quit and restart as administrator", command=admin), "admin", self.sc(15))
+        first = self.action(foot, "Quit and restart as administrator", admin, "admin")
         first.pack(side="left")
         ttk.Button(foot, text="Cancel", command=win.destroy).pack(side="right")
         ttk.Button(foot, text="Explain anyway", command=go_on).pack(side="right", padx=self.sc(6))
@@ -1928,7 +1939,7 @@ class App:
         ttk.Checkbutton(row, text="Don't show this before each scan", variable=hide).pack(side="left")
         if before_scan:
             ttk.Button(row, text="Cancel", command=lambda: finish(False)).pack(side="right")
-            main = ttk.Button(row, text="Start scan", style="Big.TButton", command=lambda: finish(True))
+            main = self.action(row, "Start scan", lambda: finish(True), "scan")
         else:
             main = ttk.Button(row, text="Close", command=lambda: finish(False))
             ttk.Button(row, text="Welcome window", command=lambda: (finish(False), self.show_welcome())).pack(
@@ -2332,13 +2343,31 @@ class App:
         self.status_var.set("Deleting...")
         threading.Thread(target=self._delete_worker, args=(recs, permanent), daemon=True).start()
 
+    def _recheck_duplicates(self, recs, going):
+        """{path: why it must stay}: compares every ticked duplicate with the copy that stays, just before deleting."""
+        pairs = [(r.path, r.note) for r in recs if r.cat == "dupes"]
+        if not pairs:
+            return {}
+        self.q.put(("phase", "Comparing duplicates once more before deleting..."))
+        bad = speed.check_duplicates(pairs, going, speed.threads_for(pairs[0][0]))
+        for p, why in bad.items():
+            log.warning("KEPT      [dupes] %s: %s", p, why)
+        return bad
+
     def _delete_worker(self, recs, permanent):
         failed = []
+        going = {os.path.normcase(r.path) for r in recs}
         mode = "permanent" if permanent or not HAVE_TRASH else "recycle bin"
         log.info("deleting %d files (%s), mode: %s", len(recs), human(sum(r.size for r in recs)), mode)
         try:
             if mode == "permanent":
+                stay = {}
                 for i, r in enumerate(recs):
+                    if i % 100 == 0:                     # in small steps, so little time passes before deleting
+                        stay = self._recheck_duplicates(recs[i:i + 100], going)
+                    if r.path in stay:
+                        failed.append((r.path, stay[r.path]))
+                        continue
                     try:
                         delete_permanently(r.path)
                         log.info("deleted   [%s] %s (%s)", r.cat, r.path, human(r.size))
@@ -2354,6 +2383,9 @@ class App:
                 done = 0
                 for i in range(0, len(paths), 500):
                     chunk = paths[i:i + 500]
+                    stay = self._recheck_duplicates([by_path[p] for p in chunk], going)
+                    failed.extend(stay.items())
+                    chunk = [p for p in chunk if p not in stay]
                     bad, lost = recycle_files([(p, by_path[p].size) for p in chunk])
                     for p in chunk:
                         r = by_path[p]
@@ -2366,7 +2398,7 @@ class App:
                             log.warning("FAILED    [%s] %s: %s", r.cat, p, why)
                         else:
                             log.info("recycled  [%s] %s (%s)", r.cat, p, human(r.size))
-                    done += len(chunk)
+                    done += len(chunk) + len(stay)
                     self.q.put(("delprogress", done, len(recs)))
                     if lost:
                         log.error("stopped: %d file(s) did not reach the Recycle Bin", len(lost))

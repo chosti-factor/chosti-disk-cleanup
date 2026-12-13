@@ -26,7 +26,7 @@ SHA-256, so you can check that your download is complete and unchanged.
 
 ## How to use
 
-The window reads from top to bottom: what you want to do, on which drive, with which settings, then the results.
+The window reads from top to bottom: what you want to do, on which drive, with which settings, then the results. Blue buttons start something, and the red one stops it.
 
 1. Choose **Clean Up Files** at the top. The other three buttons are explained under "The other functions".
 2. Pick a drive (or **Browse...** to a folder), change **What to look for** if you like, and press **Scan**.
@@ -108,12 +108,21 @@ The window reads from top to bottom: what you want to do, on which drive, with w
   if you agree. You can turn it off there; the **Tips** button brings it back.
 - If the ticked files do not fit in the Recycle Bin, nothing is deleted until you choose: delete them
   permanently, or go back and tick fewer.
+- Right before a duplicate is deleted, it is compared byte by byte with the newer copy that stays. If that copy changed, is gone, or
+  is ticked for deletion too, the duplicate is kept.
 - Files that are in use are skipped, and you get a list of them at the end.
 - Files that cannot go to the Recycle Bin (path of 260 characters or more, too big for the Bin, or
   on a drive without one) are left alone and listed at the end with the reason.
 
 To remove `Windows.old` (a previous Windows version), use Windows' own
 *Settings → System → Storage → Temporary files*.
+
+## Speed
+
+On an SSD the app reads folders and compares files with several threads at once; on a spinning hard disk it uses one, because more
+would slow the disk down. It also remembers the result of each duplicate check, so a later scan only reads files that are new or
+changed. That memory is a file called `duplicate_checks.json` next to the settings. It stays on your PC, holds file paths, sizes, dates
+and checksums, and can be deleted at any time.
 
 ## Log file (for diagnosing problems)
 
@@ -156,6 +165,10 @@ icon. The short script [build_exe.py](build_exe.py) shows exactly what goes in. 
 
 Your file will have a different SHA-256 than the published one. That is normal: every build contains its own build time, and
 your versions of Python and the tools may differ.
+
+## What changed
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
