@@ -48,7 +48,7 @@ IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Chosti Disk Cleanup"
-APP_VERSION = "2.0"
+APP_VERSION = "2.0.1"
 FROZEN = getattr(sys, "frozen", False)      # running as the single .exe made by build_exe.py
 # The .exe unpacks itself into a folder in Temp while it runs. Never offer that folder, or the .exe, for deletion.
 OWN_FILES = {os.path.normcase(os.path.realpath(p)) for p in (getattr(sys, "_MEIPASS", ""), sys.executable) if p} if FROZEN else set()
@@ -2824,14 +2824,14 @@ def setup_window(root):
 
     def go():
         root.configure(cursor="watch")
-        ok.configure(state="disabled")
+        ok.configure(state="disabled", text="One moment...")
         root.update()
         try:
             setup_app.start(exe if mine < theirs else setup_app.install(sys.executable, APP_VERSION, on_desktop.get()))
         except (OSError, subprocess.SubprocessError) as exc:
             log.exception("cannot install")
             root.configure(cursor="")
-            ok.configure(state="normal")
+            ok.configure(state="normal", text=do)
             messagebox.showerror(APP_NAME, f"Installing did not work: {exc}")
             return
         root.destroy()
@@ -2885,10 +2885,15 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)   # sharp text on high-DPI screens
         except Exception:
             pass
-        try:                                 # own taskbar icon instead of Python's
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Chosti.DiskCleanup")
-        except Exception:
-            pass
+        if not FROZEN:                       # own taskbar icon instead of Python's. The .exe must not do this:
+            try:                             # Windows would no longer see that the window belongs to the installed app
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Chosti.DiskCleanup")
+            except Exception:
+                pass
+    setting_up = FROZEN and IS_WIN and setup_app.is_setup(sys.executable) and not {"--path", "--install", "--uninstall"} & set(sys.argv)
+    if setting_up and not setup_app.only_setup(APP_NAME + " Setup"):
+        log.info("the installer is already open")           # for example after one double-click too many
+        return
     root = tk.Tk()
     if icons.app_icon():
         root.iconphoto(True, icons.app_icon(), icons.app_icon(32))
@@ -2903,7 +2908,7 @@ def main():
         uninstall_window() if "--uninstall" in sys.argv else install_update()
         root.destroy()
         return
-    if FROZEN and IS_WIN and setup_app.is_setup(sys.executable) and "--path" not in sys.argv:
+    if setting_up:
         setup_window(root)
         root.mainloop()
         return

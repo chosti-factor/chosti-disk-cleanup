@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Versions before 1.12 were not published.
 
+## 2.0.1 (2026-12-13)
+- The installer can no longer be open twice. After an extra double-click, a second window stayed open behind the first one.
+- The running window and the installed app now have the same identity for Windows, so a taskbar button belongs to its shortcut.
+
 ## 2.0 (2026-12-13)
 - **Installer:** there are two downloads now. `Chosti-Disk-Cleanup-Setup.exe` installs the app for your Windows account, with a Start
   menu shortcut and an entry in Windows Settings > Installed apps. `Chosti-Disk-Cleanup.exe` just runs, as before.

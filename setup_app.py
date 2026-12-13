@@ -139,6 +139,20 @@ def mark_running():
     return ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX)
 
 
+def only_setup(title):
+    """False if the installer is already open; then that window comes to the front."""
+    kernel, user = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.windll.user32
+    ctypes.set_last_error(0)
+    kernel.CreateMutexW(None, False, MUTEX + ".Setup")          # Windows forgets it when the installer closes
+    if ctypes.get_last_error() != 183:                          # 183 = it exists already
+        return True
+    user.FindWindowW.restype = ctypes.c_void_p
+    window = user.FindWindowW(None, title)
+    if window:
+        user.SetForegroundWindow(ctypes.c_void_p(window))
+    return False
+
+
 def is_running():
     h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, MUTEX)
     if h:
