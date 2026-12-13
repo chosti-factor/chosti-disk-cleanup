@@ -13,7 +13,10 @@ file, needs no Python and installs nothing. Windows 10 or 11, 64-bit. To get rid
 
 The .exe is not signed, because certificates cost money. Windows may therefore show "Windows protected your PC" the first
 time. If you downloaded it from the page above, choose **More info**, then **Run anyway**. The release page lists the file's
-SHA-256, so you can check it, or you can run the source code instead:
+SHA-256, so you can check that your download is complete and unchanged.
+
+**Don't trust a ready-made .exe?** Good habit. All the code is here to read, and you can
+[build the same .exe yourself](#build-the-exe-yourself) in a few minutes, or run the code directly:
 
 1. Install Python 3 from https://www.python.org/downloads/ (tick **"Add python.exe to PATH"**).
    Nothing else is needed: it uses only Python's built-in libraries.
@@ -130,9 +133,29 @@ The log records:
 for smaller logs. The log rotates automatically: at most 5 files of 5 MB each.
 If something goes wrong, send the log file.
 
-## Building the .exe
+## Build the .exe yourself
 
-On Windows: `pip install pyinstaller pillow`, then `python build_exe.py`. The result is `dist\Chosti-Disk-Cleanup.exe`.
+You get the same program, made on your own PC from the code you can read here.
+
+1. Install Python 3 for Windows from https://www.python.org/downloads/ (tick **"Add python.exe to PATH"**).
+2. Get the code: on the GitHub page choose **Code > Download ZIP** and unpack it, or use
+   `git clone https://github.com/chosti-factor/chosti-disk-cleanup.git`.
+3. Open the folder in Explorer, click the address bar, type `powershell` and press Enter.
+4. Run these commands. They put the two build tools in a separate folder, so your own Python stays as it is:
+
+   ```powershell
+   python -m venv build-tools
+   .\build-tools\Scripts\python -m pip install pyinstaller pillow
+   .\build-tools\Scripts\python build_exe.py
+   ```
+
+5. Your program is `dist\Chosti-Disk-Cleanup.exe`. You can delete the `build-tools` and `build` folders.
+
+[PyInstaller](https://pyinstaller.org) packs the code and Python into one file; [Pillow](https://python-pillow.org) draws the
+icon. The short script [build_exe.py](build_exe.py) shows exactly what goes in. The published .exe is made with the same script.
+
+Your file will have a different SHA-256 than the published one. That is normal: every build contains its own build time, and
+your versions of Python and the tools may differ.
 
 ## License
 
