@@ -106,3 +106,7 @@ The log records:
 **Detailed log** (on by default) adds the per-folder and per-duplicate lines. Turn it off
 for smaller logs. The log rotates automatically: at most 5 files of 5 MB each.
 If something goes wrong, send the log file.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
