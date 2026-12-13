@@ -383,7 +383,7 @@ def removable_files(r):
         game = os.path.dirname(r.path)
         now = {p: s for p, s in loose_archives(game)}
         if not r.files or any(now.get(p) != s for p, s in r.files):
-            raise OSError("The files have changed since the report was made. Press 'Explain this drive' again.")
+            raise OSError("The files have changed since the report was made. Press 'Analyze this Drive' again.")
         return list(r.files), []
     if r.remove == "depot":
         if not re.search(r"\\steamapps\\content\\app_\d+\\depot_\d+$", path):
@@ -546,32 +546,35 @@ def _log_biggest(top, path):
 
 class ReportTab(ttk.Frame):
     def __init__(self, parent, app, human, reveal, is_admin, deleter):
-        super().__init__(parent, padding=app.sc(4))
+        super().__init__(parent, padding=(0, 0, 0, app.gap))
         self.app, self.human, self.reveal, self.is_admin = app, human, reveal, is_admin
         self.paths, self.worker, self.rows = {}, None, []
         self.deleter, self.by_iid, self.root_path, self.used = deleter, {}, "", 0
 
         bar = ttk.Frame(self)
-        bar.pack(fill="x", pady=(0, app.sc(4)))
-        self.load_btn = app.action(bar, "Explain this drive", self.load, "chart")
+        bar.pack(fill="x", pady=(0, app.gap))
+        self.load_btn = app.action(bar, "Analyze this Drive", self.load, "chart")
         self.load_btn.pack(side="left")
+        self.load_btn.mover = app.mover(bar, 22, left=12)
+        self.load_btn.mover.pack(side="left")
         self.info = tk.StringVar(value="Accounts for all the space used on the drive chosen above, including what no "
                                        "installed app explains.")
         ttk.Label(bar, textvariable=self.info).pack(side="left", padx=app.sc(12))
         self.show_btn = app.icon(ttk.Button(bar, text="Show in folder", command=self.show, state="disabled"), "browse")
         self.show_btn.pack(side="right")
         self.remove_btn = app.icon(ttk.Button(bar, text="Remove...", command=self.remove, state="disabled"), "bin")
-        self.remove_btn.pack(side="right", padx=4)
+        self.remove_btn.pack(side="right", padx=app.sc(8))
 
         box = sv.SortableTree(self, ("size", "share", "why"), "tree headings")
         box.pack(fill="both", expand=True)
         self.tree = box.tree
-        self.tree.heading("#0", text="What")
-        self.tree.column("#0", width=app.sc(430))
+        self.tree.heading("#0", text="What", anchor="w")
+        self.tree.column("#0", width=app.sc(380))
         for col, title, width, anchor in (("size", "Size", 100, "e"), ("share", "Share", 70, "e"),
                                           ("why", "Why it is there", 620, "w")):
-            self.tree.heading(col, text=title)
+            self.tree.heading(col, text=title, anchor=anchor)
             self.tree.column(col, width=app.sc(width), anchor=anchor, stretch=col == "why")
+        self.tree.ready(app.bold)
         self.tree.tag_configure("cat", font=app.bold)
         self.tree.tag_configure("alert", font=app.bold, foreground="#cf222e")
         self.tree.tag_configure("info", font=app.bold, foreground="#0067c0")
@@ -595,9 +598,9 @@ class ReportTab(ttk.Frame):
 
         def done(result, error):
             self.worker = None
-            self.load_btn.configure(text="Explain this drive")
+            self.load_btn.configure(text="Analyze this Drive")
             if error or result is None:
-                self.info.set(f"Could not explain it: {error}" if error else "Stopped.")
+                self.info.set(f"Could not analyze it: {error}" if error else "Stopped.")
                 return
             self.rows, used, _ = result
             log.info("space report for %s done in %.1fs, %s used", root, time.time() - t, self.human(used))
@@ -612,6 +615,7 @@ class ReportTab(ttk.Frame):
 
     def _fill(self, root, used):
         self.tree.delete(*self.tree.get_children())
+        self.tree.opened = False
         self.paths.clear()
         self.by_iid.clear()
         self.root_path, self.used = root, used
@@ -638,7 +642,7 @@ class ReportTab(ttk.Frame):
                 self.by_iid[iid] = r
             if small:
                 n = sum(r.size for r in small)
-                self.tree.insert(gid, "end", text=f"({len(small):,} small ones together)",
+                self.tree.insert(gid, "end", text=f"({len(small):,} small ones together)" if len(small) > 1 else "(1 small one)",
                                  values=(self.size(n), share(n), ""))
         odd = sum(r.size for r in self.rows if r.group in ("left", "unknown"))
         self.info.set(f"{self.human(used)} used on {root}. {self.human(odd)} of it is leftovers or not linked to any app. "
@@ -704,7 +708,7 @@ class ReportTab(ttk.Frame):
 
         def done(result, error):
             self.worker = None
-            self.load_btn.configure(text="Explain this drive")
+            self.load_btn.configure(text="Analyze this Drive")
             self.app._update_space()
             if error:
                 messagebox.showerror("Remove", f"Something went wrong: {error}\n\nDetails are in the log.")

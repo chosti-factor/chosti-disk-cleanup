@@ -286,12 +286,170 @@ def start_uninstaller(app):
         raise OSError(f"Windows could not start the uninstaller (code {rc})")
 
 
+class Tip:
+    """A short text next to the mouse while it rests on a button that only has an icon."""
+
+    def __init__(self, widget, text, app):
+        self.widget, self.text, self.app, self.timer, self.win = widget, text, app, None, None
+        widget.bind("<Enter>", self._enter, add="+")
+        for event in ("<Leave>", "<ButtonPress>", "<Destroy>"):
+            widget.bind(event, self._leave, add="+")
+
+    def _enter(self, _event):
+        self._leave()
+        self.timer = self.widget.after(400, self._show)
+
+    def _leave(self, _event=None):
+        if self.timer:
+            self.widget.after_cancel(self.timer)
+        if self.win:
+            self.win.destroy()
+        self.timer = self.win = None
+
+    def _show(self):
+        self.timer, sc = None, self.app.sc
+        self.win = win = tk.Toplevel(self.widget, background="#c8c8c8")
+        win.withdraw()
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        tk.Label(win, text=self.text, background="#ffffff", foreground="#1b1b1b", padx=sc(9), pady=sc(5)).pack(padx=1, pady=1)
+        win.update_idletasks()
+        x = self.widget.winfo_rootx() + (self.widget.winfo_width() - win.winfo_reqwidth()) // 2
+        win.geometry(f"+{x}+{self.widget.winfo_rooty() + self.widget.winfo_height() + sc(4)}")
+        win.deiconify()
+
+
+def show_bar(bar, first, last):
+    """Scroll bars only show when there is something to scroll."""
+    bar.set(first, last)
+    if float(first) <= 0 and float(last) >= 1:
+        bar.grid_remove()
+    else:
+        bar.grid()
+
+
+class WideTree(ttk.Treeview):
+    """A list whose columns are never narrower than the text in them. What does not fit can be scrolled sideways.
+
+    Tk itself always squeezes the columns into the window and cuts the texts. Here that only happens until the user
+    opens a row. Closed categories do not count, so they do not make the list wide.
+    """
+
+    def __init__(self, parent, **kw):
+        super().__init__(parent, **kw)
+        self._longest, self._planned, self._wide = {}, None, None     # {row: [longest texts per column]}
+        self.ready_font = None
+        self.opened = False                    # the user opened a row: from then on it may be wider than the window
+        for event in ("<<TreeviewOpen>>", "<<TreeviewClose>>"):
+            self.bind(event, self._touched, add="+")
+        self.bind("<Configure>", self._resized, add="+")
+
+    def ready(self, font, optional=()):
+        """Call once the columns are set up: their widths are the smallest ones, and 'stretch' ones share the rest.
+        optional: columns that only show while an open row has something in them."""
+        self.ready_font, self._optional = font, optional
+        cols = ("#0",) + tuple(self["columns"]) if "tree" in str(self["show"]) else tuple(self["columns"])
+        self._least = {c: self.column(c, "width") for c in cols}
+        self._grow = [c for c in cols if self.column(c, "stretch")]
+        for c in cols:
+            self.column(c, stretch=False)
+        self._plan()
+
+    def rescale(self, factor):
+        self._least = {c: w * factor for c, w in self._least.items()}
+        self._plan()
+
+    def insert(self, parent, index, iid=None, **kw):
+        new = super().insert(parent, index, iid, **kw)
+        self._longest.pop(new, None)
+        texts = [str(kw.get("text", ""))] + [str(v) for v in kw.get("values", ())]
+        tops = self._longest.setdefault(parent, [])
+        while len(tops) < len(texts):
+            tops.append([])
+        for top, text in zip(tops, texts):
+            if len(top) < 6 or len(text) > len(top[-1]):      # the longest few: letters differ in width
+                top.append(text)
+                top.sort(key=len, reverse=True)
+                del top[6:]
+        self._plan()
+        return new
+
+    def delete(self, *items):
+        if self.opened and len(items) == len(self.get_children()):
+            self.opened = any(self.item(i, "open") for i in items if not self.parent(i))
+        super().delete(*items)
+        for item in items:
+            self._longest.pop(item, None)
+        if not self.get_children():
+            self._longest.clear()
+        self._plan()
+
+    def _touched(self, _event):
+        self.opened = True
+        self._plan()
+
+    def _resized(self, event):
+        if event.width != self._wide:
+            self._wide = event.width
+            self._plan()
+
+    def _plan(self, _event=None):
+        if self.ready_font and not self._planned:
+            self._planned = self.after_idle(self._fit)
+
+    def _fit(self):
+        self._planned = None
+        room, unit = self.winfo_width(), self.ready_font.measure("0")
+        need = {c: self.ready_font.measure(self.heading(c, "text")) + 3 * unit for c in self._least}
+        names = ["#0"] + list(self["columns"])
+        todo, used = [("", 0)], set()
+        while todo:
+            row, depth = todo.pop()
+            for col, texts in zip(names, self._longest.get(row, ())):
+                if any(texts):
+                    used.add(col)
+                if col in need and texts:
+                    extra = (depth * 3 + 11) * unit if col == "#0" else 3 * unit        # arrow, icon and box; margins
+                    need[col] = max(need[col], max(self.ready_font.measure(t) for t in texts) + extra)
+            todo += [(r, depth + 1) for r in self.get_children(row) if r in self._longest and self.item(r, "open")]
+        for col in self._optional:
+            if col not in used:
+                del need[col]
+        shown, grow = tuple(c for c in self["columns"] if c in need), [c for c in self._grow if c in need]
+        if tuple(self["displaycolumns"]) != shown:
+            self["displaycolumns"] = shown
+        if "#0" in need and len(need) > 1:         # a very long name must not push the sizes out of sight
+            need["#0"] = min(need["#0"], max(self._least["#0"], room * 0.5))
+        text, need = need, {c: max(w, self._least[c]) for c, w in need.items()}
+        spare = room - sum(need.values())
+        if spare > 0 and grow:
+            whole = sum(self._least[c] for c in grow)
+            for c in grow:
+                need[c] += spare * self._least[c] / whole
+        elif spare < 0:                            # too wide: first take away the empty room
+            empty = sum(need[c] - text[c] for c in need)
+            part = min(1, -spare / empty) if empty else 0
+            need = {c: w - (w - text[c]) * part for c, w in need.items()}
+            over = sum(need.values()) - room
+            if over > 0 and not self.opened and grow:      # a fresh list always fits the window (the user's wish)
+                whole = sum(need[c] for c in grow)
+                for c in grow:
+                    need[c] -= over * need[c] / whole
+        for c, w in need.items():
+            if self.column(c, "width") != int(w):
+                self.column(c, width=int(w))
+
+
 class SortableTree(ttk.Frame):
     def __init__(self, parent, columns, show):
-        super().__init__(parent)
-        self.tree = ttk.Treeview(self, columns=columns, show=show, selectmode="browse")
+        super().__init__(parent, padding=parent.app.sc(6))
+        if ttk.Style().layout("Card.TFrame"):
+            self.configure(style="Card.TFrame")
+        self.tree = WideTree(self, columns=columns, show=show, selectmode="browse")
         ys = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=ys.set)
+        xs = ttk.Scrollbar(self, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=lambda a, b: show_bar(ys, a, b), xscrollcommand=lambda a, b: show_bar(xs, a, b))
+        xs.grid(row=1, column=0, sticky="ew")
         self.tree.grid(row=0, column=0, sticky="nsew")
         ys.grid(row=0, column=1, sticky="ns")
         self.rowconfigure(0, weight=1)
@@ -322,16 +480,18 @@ class Worker:
 
 class AppsTab(ttk.Frame):
     def __init__(self, parent, app, human, reveal):
-        super().__init__(parent, padding=app.sc(4))
+        super().__init__(parent, padding=(0, 0, 0, app.gap))
         self.app, self.human, self.reveal = app, human, reveal
         self.apps, self.rows, self.worker = [], {}, None
         self.key, self.reverse = "size", True
 
         bar = ttk.Frame(self)
-        bar.pack(fill="x", pady=(0, app.sc(4)))
+        bar.pack(fill="x", pady=(0, app.gap))
         self.load_btn = app.action(bar, "List installed apps", self.load, "apps")
         self.load_btn.pack(side="left")
-        ttk.Label(bar, text="Find:").pack(side="left", padx=(app.sc(12), 4))
+        self.load_btn.mover = app.mover(bar, 22, left=12)
+        self.load_btn.mover.pack(side="left")
+        ttk.Label(bar, text="Find:").pack(side="left", padx=(app.sc(16), app.sc(8)))
         self.filter = tk.StringVar()
         self.filter.trace_add("write", lambda *_: self.fill())
         ttk.Entry(bar, textvariable=self.filter, width=24).pack(side="left")
@@ -340,7 +500,7 @@ class AppsTab(ttk.Frame):
         self.un_btn = app.icon(ttk.Button(bar, text="Uninstall...", command=self.uninstall, state="disabled"), "bin")
         self.un_btn.pack(side="right")
         self.show_btn = app.icon(ttk.Button(bar, text="Show in folder", command=self.show, state="disabled"), "browse")
-        self.show_btn.pack(side="right", padx=4)
+        self.show_btn.pack(side="right", padx=app.sc(8))
 
         box = SortableTree(self, ("name", "size", "source", "date", "folder"), "headings")
         box.pack(fill="both", expand=True)
@@ -349,8 +509,9 @@ class AppsTab(ttk.Frame):
                                           ("source", "Installed by", 130, "w"),
                                           ("date", "Installed on", 100, "center"),
                                           ("folder", "Folder", 480, "w")):
-            self.tree.heading(col, text=title, command=lambda c=col: self.sort(c))
+            self.tree.heading(col, text=title, anchor=anchor, command=lambda c=col: self.sort(c))
             self.tree.column(col, width=app.sc(width), anchor=anchor, stretch=col in ("name", "folder"))
+        self.tree.ready(app.bold)
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._buttons())
         self.tree.bind("<Double-1>", lambda e: self.show() if self.tree.identify_row(e.y) else None)
 
@@ -574,14 +735,16 @@ def measure(root, cancel, progress):
 
 class SpaceTab(ttk.Frame):
     def __init__(self, parent, app, human, reveal):
-        super().__init__(parent, padding=app.sc(4))
+        super().__init__(parent, padding=(0, 0, 0, app.gap))
         self.app, self.human, self.reveal = app, human, reveal
         self.top, self.nodes, self.paths, self.worker = None, {}, {}, None
 
         bar = ttk.Frame(self)
-        bar.pack(fill="x", pady=(0, app.sc(4)))
+        bar.pack(fill="x", pady=(0, app.gap))
         self.load_btn = app.action(bar, "Measure this drive or folder", self.load, "folders")
         self.load_btn.pack(side="left")
+        self.load_btn.mover = app.mover(bar, 22, left=12)
+        self.load_btn.mover.pack(side="left")
         self.info = tk.StringVar(value="Shows what uses the space in the drive or folder chosen above. "
                                        "For looking only: nothing can be deleted here.")
         ttk.Label(bar, textvariable=self.info).pack(side="left", padx=app.sc(12))
@@ -589,13 +752,14 @@ class SpaceTab(ttk.Frame):
         box = SortableTree(self, ("size", "share", "files", "note"), "tree headings")
         box.pack(fill="both", expand=True)
         self.tree = box.tree
-        self.tree.heading("#0", text="Folder or big file")
+        self.tree.heading("#0", text="Folder or big file", anchor="w")
         self.tree.column("#0", width=app.sc(480))
         for col, title, width, anchor in (("size", "Size", 100, "e"), ("share", "Share", 70, "e"),
                                           ("files", "Files", 90, "e"), ("note", "What it is", 450, "w")):
-            self.tree.heading(col, text=title)
+            self.tree.heading(col, text=title, anchor=anchor)
             self.tree.column(col, width=app.sc(width), anchor=anchor, stretch=col == "note")
-        self.tree.bind("<<TreeviewOpen>>", self._open)
+        self.tree.bind("<<TreeviewOpen>>", self._open, add="+")
+        self.tree.ready(app.bold)
         self.tree.bind("<Button-3>", self._menu)
         self.menu = tk.Menu(self, tearoff=0)
         self.menu.add_command(label="Show in folder", command=self._show)
@@ -626,6 +790,7 @@ class SpaceTab(ttk.Frame):
 
     def _fill(self):
         self.tree.delete(*self.tree.get_children())
+        self.tree.opened = False
         self.nodes.clear()
         self.paths.clear()
         iid = self._add("", self.top)

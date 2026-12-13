@@ -4,10 +4,12 @@ Windows 11 has 'Segoe Fluent Icons', Windows 10 'Segoe MDL2 Assets'. Elsewhere t
 """
 import ctypes
 import logging
+import math
 import os
 import struct
 import tkinter as tk
 import zlib
+from tkinter import ttk
 
 log = logging.getLogger("chosti")
 
@@ -17,12 +19,13 @@ GLYPHS = {
     "scan": 0xE721, "stop": 0xE71A, "browse": 0xE838, "refresh": 0xE72C, "bin": 0xE74D, "tips": 0xEA80,
     "log": 0xE8A5, "tick": 0xE73A, "untick": 0xE739, "clean": 0xEA99, "apps": 0xE71D, "chart": 0xEB05,
     "folders": 0xE8B7, "close": 0xE711, "admin": 0xEA18, "size": 0xE8E9, "go": 0xE72A, "info": 0xE946,
+    "done": 0xE73E, "down": 0xE70D, "up": 0xE70E, "right": 0xE76C,
     # categories
     "temp": 0xE823, "browser": 0xE774, "launcher": 0xE7FC, "shader": 0xE7F4, "devcache": 0xE943,
     "cache": 0xE81E, "winupdate": 0xE895, "dumps": 0xE7BA, "logs": 0xE8A5, "oldapps": 0xE7B8,
     "dupes": 0xE8C8, "installers": 0xE896, "clipchamp": 0xE714, "steam": 0xE7FC, "downloads": 0xE896,
     "setup": 0xE90F, "drivers": 0xE950, "backups": 0xE777, "leftapps": 0xE7B8, "officeadd": 0xE8A1,
-    "appdata": 0xE713, "edgedata": 0xE774, "keepinst": 0xE72E, "large": 0xEDA2, "old": 0xE81C,
+    "appdata": 0xE713, "edgedata": 0xE774, "keepinst": 0xE72E, "large": 0xEDA2, "modsoff": 0xE7FC, "exeinst": 0xE896, "games": 0xE7FC, "old": 0xE81C,
     "security": 0xEA18,
 }
 _made, _font = {}, None
@@ -105,68 +108,149 @@ def get(name, size, color=BLUE, gap=0, drop=0):
 
 def put(button, name, size, color=BLUE, text=True):
     """Adds an icon to a ttk button, greyed out together with it."""
-    gap = size // 3 if text else 0
+    gap = size // 2 if text else 0
     img = get(name, size, color, gap)
     if img:
         button.configure(image=(img, "disabled", get(name, size, GREY, gap)), compound="left" if text else "image")
     return button
 
 
-class ActionButton(tk.Button):
+def font_name():
+    """The icon font of this PC, or None."""
+    if not _font and os.name == "nt":
+        get("close", 12)
+    return _font
+
+
+class ActionButton(ttk.Button):
     """A filled button for what starts something (blue) or stops it (red). Grey while it cannot be used.
 
-    It turns red by itself when its text becomes "Stop". Windows' own ttk buttons cannot be filled.
+    It turns red by itself when its text becomes "Stop".
     """
-    FILL = {"start": ("#0067c0", "#1a76c8"), "stop": ("#c42b1c", "#d13f31")}      # normal, mouse over it
 
-    def __init__(self, parent, text, command, icon, font, size, state="normal"):
-        self._icon, self._size, self._over, self._off, self._text_font = icon, size, False, state == "disabled", font
-        super().__init__(parent, text=text, font=font, relief="flat", borderwidth=0, highlightthickness=2,
-                         highlightcolor="#000000", command=lambda: None if self._off else command())
-        self.bind("<Enter>", lambda e: self._hover(True))
-        self.bind("<Leave>", lambda e: self._hover(False))
-        self.resize(size)
-
-    def _hover(self, over):
-        self._over = over
+    def __init__(self, parent, text, command, icon, size, state="normal", prefix=""):
+        self._icon, self._size, self._prefix = icon, size, prefix
+        self.mover = None                      # a Mover that runs as long as this button says "Stop"
+        super().__init__(parent, text=text, command=command, state=state, cursor="hand2")
         self._paint()
 
     def resize(self, size):
         self._size = size
         self._paint()
 
-    # Tk draws a pale patch behind the icon of a disabled button, so "disabled" is done here instead
     def configure(self, cnf=None, **kw):
-        if "state" in kw:
-            self._off = str(kw.pop("state")) == "disabled"
-        out = super().configure(cnf, **kw) if cnf or kw else None
-        self._paint()
+        out = super().configure(cnf, **kw) if cnf or kw else super().configure()
+        if "text" in kw:
+            self._paint()
+            if self.mover:
+                self.mover.start("busy") if kw["text"] == "Stop" else self.mover.stop()
         return out
     config = configure
 
-    def cget(self, key):
-        return ("disabled" if self._off else "normal") if key == "state" else super().cget(key)
-    __getitem__ = cget
-
     def _paint(self):
-        stop = self.cget("text") == "Stop"
-        normal, over = self.FILL["stop" if stop else "start"]
-        fill = "#dedede" if self._off else over if self._over else normal
-        ink = "#8a8a8a" if self._off else "#ffffff"
-        # Tk puts padx at both sides AND between icon and text, so padx is the small gap in the middle and the
-        # room at the sides comes from the width. Icon and text then sit in the middle together.
-        font, gap = self._text_font, self._size // 3
-        line = font.metrics("linespace")
-        img = get("stop" if stop else self._icon, self._size, GREY if self._off else ink,
-                  drop=round(line * 0.06))                     # letters sit a little below the middle of their line
+        stop = str(self.cget("text")) == "Stop"
+        name, gap = "stop" if stop else self._icon, self._size // 2
+        img = get(name, self._size, "#ffffff", gap)
+        super().configure(style=self._prefix + ("Stop.TButton" if stop else "Accent.TButton"))
         if img:
-            super().configure(width=self._size + gap + font.measure(self.cget("text")) + 2 * self._size,
-                              height=max(line, self._size) + self._size, padx=gap, pady=0)
-        else:
-            super().configure(width=0, height=0, padx=self._size, pady=self._size // 2)
-        super().configure(background=fill, activebackground=fill if self._off else over, foreground=ink,
-                          activeforeground=ink, image=img or "", compound="left", highlightbackground=fill,
-                          cursor="" if self._off else "hand2", takefocus=not self._off)
+            super().configure(image=(img, "disabled", get(name, self._size, "#8a8a8a", gap)), compound="left")
+
+
+# what moves while the app works: icon, its part of the space, pictures in one round, time for each (ms)
+MOVES = {"busy": ("refresh", 0.9, 30, 40), "scan": ("scan", 0.74, 30, 50), "clean": ("clean", 0.8, 24, 45)}
+
+
+def _moved(kind, size, color):
+    """The pictures of one round: the arrow turns, the magnifier circles, the broom sweeps. [] without an icon font."""
+    key = ("move", kind, size, color)
+    if key in _made:
+        return _made[key]
+    name, part, count, _ = MOVES[kind]
+    _made[key], out, small = [], [], round(size * part)
+    get(name, small)                           # finds the font
+    mask = _mask(GLYPHS[name], small, _font) if _font else None
+    if not mask:
+        return []
+    ink = [(i % small, i // small) for i, a in enumerate(mask) if a > 60]
+    mx, my = ((min(v) + max(v)) / 2 for v in zip(*ink))        # the middle of the drawing
+    rgb, half = _rgb(color), (size - 1) / 2
+    for n in range(count):
+        turn = 2 * math.pi * n / count
+        angle = dx = dy = 0
+        px, py = mx, my                        # the point it turns around
+        if kind == "busy":
+            angle = turn
+        elif kind == "scan":
+            dx, dy = size * 0.11 * math.cos(turn), size * 0.11 * math.sin(turn)
+        else:                                  # held at the top of the handle
+            angle, px, py = 0.2 * math.sin(turn), small * 0.9, small * 0.1
+        cos, sin = math.cos(angle), math.sin(angle)
+        ox, oy = half - mx + px + dx, half - my + py + dy
+        pixels = bytearray()
+        for y in range(size):
+            for x in range(size):
+                u, v = x - ox, y - oy
+                sx, sy = cos * u + sin * v + px, cos * v - sin * u + py
+                ix, iy = math.floor(sx), math.floor(sy)
+                ink = 0
+                if -1 <= ix < small and -1 <= iy < small:
+                    fx, fy = sx - ix, sy - iy
+                    for gx, gy, share in ((ix, iy, (1 - fx) * (1 - fy)), (ix + 1, iy, fx * (1 - fy)),
+                                          (ix, iy + 1, (1 - fx) * fy), (ix + 1, iy + 1, fx * fy)):
+                        if 0 <= gx < small and 0 <= gy < small:
+                            ink += mask[gy * small + gx] * share
+                pixels += rgb + bytes((min(255, round(ink)),))
+        out.append(tk.PhotoImage(data=_png(size, bytes(pixels))))
+    _made[key] = out
+    return out
+
+
+def animations_on():
+    """False if the user switched off animation effects in Windows Settings > Accessibility > Visual effects."""
+    on = ctypes.c_int(1)
+    if os.name == "nt":
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)       # SPI_GETCLIENTAREAANIMATION
+    return bool(on.value)
+
+
+class Mover(ttk.Label):
+    """A small moving picture that shows the app is working. Takes no room while nothing happens."""
+
+    def __init__(self, parent, size, pad=(0, 0)):
+        super().__init__(parent)
+        self._size, self._pad = size, pad      # functions or numbers, so the text size slider works
+        self._kind = self._timer = None
+        self._shots, self._at = [], 0
+
+    def start(self, kind):
+        self.stop()
+        try:
+            self._shots = _moved(kind, self._size(), BLUE)
+        except Exception:                      # decoration: never let it stop the work
+            log.exception("cannot draw the moving icon")
+            self._shots = []
+        self._kind = kind
+        if self._shots:
+            left, right = self._pad() if callable(self._pad) else self._pad
+            self.configure(image=self._shots[0], padding=(left, 0, right, 0))
+            if animations_on():
+                self._timer = self.after(MOVES[kind][3], self._next)
+
+    def _next(self):
+        self._at = (self._at + 1) % len(self._shots)
+        self.configure(image=self._shots[self._at])
+        self._timer = self.after(MOVES[self._kind][3], self._next)
+
+    def stop(self):
+        if self._timer:
+            self.after_cancel(self._timer)
+        self._kind = self._timer = None
+        self._at = 0
+        self.configure(image="", padding=0)
+
+    def resize(self):
+        if self._kind:
+            self.start(self._kind)
 
 
 def app_icon(size=64):

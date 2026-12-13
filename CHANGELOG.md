@@ -2,6 +2,26 @@
 
 What changed in each version, newest first. Versions before 1.12 were not published.
 
+## 2.0 (2026-12-13)
+- **Installer:** there are two downloads now. `Chosti-Disk-Cleanup-Setup.exe` installs the app for your Windows account, with a Start
+  menu shortcut and an entry in Windows Settings > Installed apps. `Chosti-Disk-Cleanup.exe` just runs, as before.
+- **Updates button:** asks GitHub for the newest version, only when you press it. The installed app can install it for you.
+- **New look** in the style of Windows 11: its font, rounded corners, more room, and everything lined up.
+- **Long names and paths can be read:** the lists scroll sideways when an opened category does not fit in the window.
+- **Moving icons** show that the app is working: a magnifier while scanning, a broom while cleaning, a turning arrow elsewhere.
+- **Risk explained:** yellow and red categories show a low, medium or high risk. Rest the mouse on one to read what can go wrong.
+  The question before deleting names the risks too. Within yellow, the lowest risk comes first.
+- **New red category "Files of installed games & apps":** large, old and duplicate files that your games, apps and mod setups need.
+  They used to be listed between the files to review.
+- **New yellow category "Mods no game uses":** Vortex mods not connected to any game, and mods that are off in every Mod Organizer profile.
+- Other large files and old files moved from red to yellow: big or old does not mean risky, only worth a look.
+- `.exe` installers of apps you still have are yellow now. `.msi` installers stay red, because Windows can ask for them.
+- "Explain this drive" is now called "Analyze this Drive". In the results, the column "Folder" is now "Risk / Location".
+- Duplicates: the column "Kept copy" is now "Duplicate of (this one stays)" and only appears while you look at duplicates. You can also
+  rest the mouse on one to see which copy stays, or right-click it to show that copy.
+- The tips before a scan have a title, and the one about administrator rights moved up. The refresh button next to Browse says what it is.
+- The question above the main buttons is gone, which leaves more room for the list.
+
 ## 1.17 (2026-12-13)
 - **Faster:** folders are read and files are compared with several threads on an SSD. On the test PC a scan takes less than half
   the time it did, and "Explain this drive" about two thirds. On a spinning hard disk the app still uses one thread, which is best there.

@@ -6,10 +6,18 @@ sorted **by size** within each category, with the biggest first.
 
 ## Running it
 
-**The easy way:** download `Chosti-Disk-Cleanup.exe` from the
-[latest release](https://github.com/chosti-factor/chosti-disk-cleanup/releases/latest) and double-click it. It is one
-file, needs no Python and installs nothing. Windows 10 or 11, 64-bit. To get rid of it, delete the file and the folder
-`%LOCALAPPDATA%\ChostiDiskCleanup` (settings and log).
+**The easy way:** get one of these two files from the
+[latest release](https://github.com/chosti-factor/chosti-disk-cleanup/releases/latest) and double-click it. Neither needs
+Python. Windows 10 or 11, 64-bit.
+
+| | `Chosti-Disk-Cleanup-Setup.exe` (installer) | `Chosti-Disk-Cleanup.exe` (just run it) |
+|---|---|---|
+| What happens | Installs the app in `%LOCALAPPDATA%\Programs`, with a Start menu shortcut and an entry in Windows' list of apps. No administrator rights needed | The app opens. Nothing is installed |
+| Update | Press **Updates** in the app, or run a newer installer. Your settings stay | Press **Updates** to see if there is a newer one; it opens the download page |
+| Remove | Windows Settings > Apps > Installed apps > Chosti Disk Cleanup > Uninstall | Delete the file and the folder `%LOCALAPPDATA%\ChostiDiskCleanup` (settings and log) |
+
+The app only goes online when you press **Updates**. It then asks GitHub for the newest version, and the installed app downloads it
+only if you say yes. The download is installed only if it matches the checksum GitHub publishes for it.
 
 The .exe is not signed, because certificates cost money. Windows may therefore show "Windows protected your PC" the first
 time. If you downloaded it from the page above, choose **More info**, then **Run anyway**. The release page lists the file's
@@ -26,7 +34,8 @@ SHA-256, so you can check that your download is complete and unchanged.
 
 ## How to use
 
-The window reads from top to bottom: what you want to do, on which drive, with which settings, then the results. Blue buttons start something, and the red one stops it.
+The window reads from top to bottom: what you want to do, on which drive, with which settings, then the results. Blue buttons start something, and the red one stops it. A moving icon shows that the app is
+working (it stands still if you switched off animation effects in Windows).
 
 1. Choose **Clean Up Files** at the top. The other three buttons are explained under "The other functions".
 2. Pick a drive (or **Browse...** to a folder), change **What to look for** if you like, and press **Scan**.
@@ -39,7 +48,7 @@ The window reads from top to bottom: what you want to do, on which drive, with w
 
 ## Text size and administrator
 
-- The **Text and button size** slider at the bottom right makes everything bigger or smaller (also Ctrl and +, - or 0).
+- The **Text size** slider at the bottom right makes everything bigger or smaller (also Ctrl and +, - or 0).
   It stops at the biggest size that fits your screen, and is remembered.
 - Without administrator rights some files are invisible to the scan or cannot be deleted. **Quit and restart as
   administrator** (in the window before each scan, and under **Tips**) starts the app again with those rights.
@@ -59,7 +68,7 @@ The window reads from top to bottom: what you want to do, on which drive, with w
 | Logs | Safe | `.log`, `C:\Windows\Logs`, OneDrive logs, Windows event logs with nothing new for 30 days (deleting those needs administrator) |
 | Old installers & app versions | Safe | Installers of programs not found on this PC, old NVIDIA downloads, old Discord versions |
 | Clipchamp videos & projects | Review | Better removed inside Clipchamp; deleting the files can break projects |
-| Duplicate files | Review | Identical content. The newest (most recently modified) copy is kept and not listed; the older copies are listed |
+| Duplicate files | Review | Identical content. The newest (most recently modified) copy is kept and not listed; the older copies are listed. Rest the mouse on one to see where the copy that stays is |
 | Installers & archives | Review | `.msi .iso .msix ...` anywhere, plus `.exe .zip .rar .7z` in Downloads |
 | Steam leftovers | Review | Games downloaded with Steam's console, folders of games no longer installed, game files copied to the wrong folder. Grouped, so you can tick each one separately |
 | Old downloads | Review | Files in Downloads neither changed nor created on this PC for 90 days. May include unpacked mods or documents |
@@ -70,12 +79,18 @@ The window reads from top to bottom: what you want to do, on which drive, with w
 | Edge browser data (not cache) | Careful | Extensions, website data, profile backups. Never your current passwords, cookies, history or bookmarks |
 | OneDrive files | (shown only) | Never deletable here: that would also delete them from the cloud. Use "Free up space" in Explorer |
 | Space with no partition | (shown only) | Part of the same disk that belongs to no drive. On an SSD often set aside on purpose ("over-provisioning"). Shown when you scan a whole drive |
-| Installers of installed apps | Careful | Some programs need their installer to uninstall cleanly |
+| Setup files of installed apps | Review | `.exe` installers and update packages of programs you still have. Only needed to install them again |
+| Windows installers (.msi) of installed apps | Careful | Windows can ask for this file to repair, update or uninstall the program |
+| Mods no game uses | Review | Vortex mods that are not connected to any game, and mods switched off in every Mod Organizer profile |
+| Files of installed games & apps | Careful | Large, old or duplicate files inside the folders of installed games, apps and mod setups. Uninstall the game instead |
 | Backup copies | Review | `.bak .old`. Some are the only backup of a save game or settings file |
 | App data in cache-like folders | Careful | Looks like cache or logs but may be real data: Store apps' `LocalCache`, cache folders outside the usual app locations (such as a mod manager's downloads), website data and sign-ins, small databases |
-| Large files | Careful | Bigger than the size you set (default 500 MB) |
-| Old files | Careful | Not changed for N days (default 2 years) and at least the size you set (default 50 MB) |
+| Large files | Review | Bigger than the size you set (default 500 MB). Files of games the app recognises are listed separately. Check each one |
+| Old files | Review | Not changed for N days (default 2 years) and at least the size you set (default 50 MB). Can be documents or photos you want to keep |
 | Windows Defender files | Dangerous | Your antivirus' own files. Listed for information only: do not delete |
+
+Every yellow and red category also shows a low, medium or high risk. Rest the mouse on it to read what can go wrong. Yellow starts
+with the low risks. Before anything is deleted, the app names the risks of what you ticked.
 
 ## The other functions
 
@@ -89,7 +104,7 @@ The window reads from top to bottom: what you want to do, on which drive, with w
   longer installed, game files copied to the wrong folder). It asks first, and says when they cannot go to the Recycle Bin.
   Sizes are what files really take on the disk: a file with two names counts once, and compressed or partly downloaded
   files count for what they use. **Not readable** is the space no file explains. It shrinks when you run as administrator.
-  Without those rights, a window first offers to restart as administrator; the app then explains the same drive by itself.
+  Without those rights, a window first offers to restart as administrator; the app then analyzes the same drive by itself.
 - **List All Folders by Size** shows every folder and big file on the chosen drive or folder by size, including Windows
   and Program Files. It is for looking only: nothing can be deleted there.
 
@@ -158,7 +173,8 @@ You get the same program, made on your own PC from the code you can read here.
    .\build-tools\Scripts\python build_exe.py
    ```
 
-5. Your program is `dist\Chosti-Disk-Cleanup.exe`. You can delete the `build-tools` and `build` folders.
+5. Your program is `dist\Chosti-Disk-Cleanup.exe`, and the installer is next to it. It is the same file under another name: with
+   "Setup" in its name the program installs itself. You can delete the `build-tools` and `build` folders.
 
 [PyInstaller](https://pyinstaller.org) packs the code and Python into one file; [Pillow](https://python-pillow.org) draws the
 icon. The short script [build_exe.py](build_exe.py) shows exactly what goes in. The published .exe is made with the same script.

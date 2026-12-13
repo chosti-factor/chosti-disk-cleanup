@@ -260,10 +260,12 @@ class Installed:
         self.joined_elsewhere, self.homes = set(), set()
         self.driver = self.nvapp = None
         self.matcher = None
+        self.apps, self.run = [], []
         if not IS_WIN:
             return
         try:
             apps = sv.list_apps(threading.Event(), lambda *a: None, sizes=False)
+            self.apps = apps
             for a in apps:
                 w = words(a.name)
                 if w - VENDORS:
@@ -274,7 +276,7 @@ class Installed:
                 self.nvapp = version(m[1]) if m else self.nvapp
             self.matcher = space_report.Matcher(apps)
             self.homes = {os.path.normcase(a.location) for a in apps if a.location}
-            run = programs_run_here()
+            run = self.run = programs_run_here()
             for name, path in run:
                 w = words(name)
                 if w - VENDORS:

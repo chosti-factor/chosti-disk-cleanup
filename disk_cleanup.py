@@ -35,17 +35,20 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
+import games
 import icons
 import installers
+import setup_app
 import space_report
 import space_view
 import speed
+import theme
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Chosti Disk Cleanup"
-APP_VERSION = "1.17"
+APP_VERSION = "2.0"
 FROZEN = getattr(sys, "frozen", False)      # running as the single .exe made by build_exe.py
 # The .exe unpacks itself into a folder in Temp while it runs. Never offer that folder, or the .exe, for deletion.
 OWN_FILES = {os.path.normcase(os.path.realpath(p)) for p in (getattr(sys, "_MEIPASS", ""), sys.executable) if p} if FROZEN else set()
@@ -93,11 +96,12 @@ CATEGORIES = [
     ("dupes", "Duplicate files", "Review",
      "Files with byte-for-byte identical content. In each set the NEWEST copy (most "
      "recently modified) is kept and is not listed; the older copies listed here are "
-     "the extras. The 'Kept copy' column shows where the kept copy is."),
+     "the extras. Rest the mouse on one to see the copy that stays."),
     ("installers", "Installers & archives", "Review",
      "Installer packages and disk images (.msi, .iso, ...) anywhere, plus .exe/.zip/"
      ".rar/.7z files in Downloads folders. Usually not needed once the program is "
-     "installed or the archive has been extracted."),
+     "installed or the archive has been extracted. Check .iso and .zip files "
+     "first: they can hold files of your own."),
     ("clipchamp", "Clipchamp videos & projects", "Review",
      "Videos and projects the Clipchamp video editor keeps on this PC. Deleting them here can break your "
      "projects. It is better to open Clipchamp and delete the projects you no longer need there."),
@@ -127,6 +131,20 @@ CATEGORIES = [
     ("backups", "Backup copies", "Review",
      "Backup files programs left behind (.bak, .old). Many are leftovers, but some are the "
      "only backup of a save game, a settings file or a modded game file."),
+    ("modsoff", "Mods no game uses", "Review",
+     "Mods that Vortex has not connected to any game, and mods switched off in every Mod Organizer profile. "
+     "Your games do not load them. If you still use the mod manager, remove the mods there, so its list stays right."),
+    ("exeinst", "Setup files of installed apps", "Review",
+     "Setup programs (.exe) and update packages of apps you still have. Uninstalling normally uses a separate "
+     "uninstaller, so most are only needed to install the app again."),
+    ("large", "Large files", "Review",
+     "Files bigger than the 'Large file' size you set. Big does not mean junk: these can be videos, virtual "
+     "machines or games you still play. Check each one. Uninstall games in their launcher instead of "
+     "deleting their files here."),
+    ("old", "Old files", "Review",
+     "Files not modified for a long time that are bigger than the minimum size you set. "
+     "They might be documents or photos you want to keep. Consider archiving them "
+     "to an external drive instead of deleting them."),
     ("appdata", "App data in cache-like folders", "Careful",
      "Files that look like caches or logs but may hold real data: Store apps' private data "
      "(LocalCache), website data and sign-ins inside launcher web caches, small databases "
@@ -135,22 +153,94 @@ CATEGORIES = [
      "Extensions, website data, profile backups and built-in parts of Microsoft Edge. Deleting some of these "
      "signs you out of sites or resets extensions. Your current passwords, cookies, history and bookmarks are never "
      "listed. Close Edge first."),
-    ("keepinst", "Installers of installed apps", "Careful",
-     "Installers of programs you still have. Keep them: some programs need their installer to be "
-     "repaired or uninstalled cleanly. Uninstall the program first, then its installer moves to "
+    ("keepinst", "Windows installers (.msi) of installed apps", "Careful",
+     "Installer packages of programs you still have. Keep them: Windows can ask for this file when it "
+     "repairs, updates or uninstalls the program. Uninstall the program first, then its installer moves to "
      "'Old installers & app versions'."),
-    ("large", "Large files", "Careful",
-     "Files bigger than the 'Large file' size you set. These are not necessarily junk "
-     "(videos, games, virtual machines...). Check each one before deleting."),
-    ("old", "Old files", "Careful",
-     "Files not modified for a long time that are bigger than the minimum size you set. "
-     "They might be documents or photos you want to keep. Consider archiving them "
-     "to an external drive instead of deleting them."),
+    ("games", "Files of installed games & apps", "Careful",
+     "Large, old or duplicate files inside the folders of games, apps and mod setups you have installed. Games you "
+     "still play need them. To get the space back, uninstall the whole game in its launcher instead."),
     ("security", "Windows Defender files", "Dangerous",
      "Files that belong to your antivirus. Do NOT delete these: it can break your protection "
      "against viruses. They are listed only so you can see the space they use. Windows looks "
      "after them itself and blocks most attempts to delete them."),
 ]
+LEVELS = ("Low", "Medium", "High")
+# What can go wrong when you delete a category that is not Safe: (how bad, what happens)
+RISK_TEXT = {
+    "dupes": ("Low", "the newest copy stays, but a program may miss this one"),
+    "installers": ("Low", "you may have to download them again"),
+    "exeinst": ("Low", "you may have to download the installer again"),
+    "officeadd": ("Low", "Office downloads them again, so it may start slower once"),
+    "setup": ("Low", "only needed to find out why a Windows update went wrong"),
+    "drivers": ("Low", "repairing a driver may ask for them"),
+    "modsoff": ("Medium", "mods you made yourself can be lost for good"),
+    "steam": ("Medium", "mods or settings of removed games can be lost"),
+    "leftapps": ("Medium", "saved games or settings of a removed program can be lost"),
+    "downloads": ("Medium", "your own files can be among them"),
+    "backups": ("Medium", "can be the only backup of a saved game or settings"),
+    "large": ("Medium", "can be your own videos or other files, so check each one"),
+    "old": ("Medium", "can be documents or photos you want to keep"),
+    "clipchamp": ("High", "your videos and projects can be lost for good"),
+    "appdata": ("Medium", "can sign you out, reset an app or lose downloads"),
+    "edgedata": ("Medium", "can sign you out of websites or reset extensions"),
+    "keepinst": ("Medium", "you may not be able to repair or uninstall the program"),
+    "games": ("High", "the game or app can break until you reinstall it"),
+    "security": ("High", "can break your protection against viruses"),
+}
+
+
+# The longer story, shown when the mouse rests on the category
+RISK_MORE = {
+    "dupes": "Every file here has a newer, identical copy that stays (rest the mouse on a file to see where it is), and the app compares the two once more before deleting. "
+             "The only danger is a program that expects the file in exactly this folder. Duplicates in your own folders, "
+             "such as Downloads or Pictures, are the safest to remove.",
+    "installers": "The programs you installed with these keep working. At worst you download a file again. Look twice at .iso, "
+                  ".img and .zip files: they can hold files of your own, and old downloads may no longer be available.",
+    "exeinst": "The apps keep working. You only need these to install an app again, and nearly all can be downloaded. Updaters "
+               "simply fetch a new package next time.",
+    "officeadd": "Office fetches the add-ins it needs again. The first start of Word, Excel or Outlook may take longer, and "
+                 "you need to be online for it.",
+    "setup": "Windows does not need these to run. They only help to find out why an update failed, so keep them if an "
+             "update is giving you trouble right now.",
+    "drivers": "The driver itself is installed elsewhere and keeps working. If you ever repair or remove it, it may ask for "
+               "these files, and you then download the driver again.",
+    "modsoff": "No game loads these mods right now, so your games and saves are not affected. Mods from the internet can "
+               "usually be downloaded again. Mods you made or changed yourself cannot: look for those first. In Mod "
+               "Organizer you can also no longer switch a deleted mod back on.",
+    "steam": "Games you still have installed are not touched, and Steam can download removed games again. Mods, settings "
+             "and sometimes saved games in these folders do not come back.",
+    "leftapps": "It is a guess that nothing uses these folders. If you install the program again, it starts fresh: settings "
+                "and saved games that were only stored here are gone.",
+    "downloads": "Nothing on your PC should stop working. But this is a place where people keep things, so documents, "
+                 "photos or unpacked mods can be among them. Open the list before you tick it.",
+    "backups": "Everything keeps working today. You notice it only when something goes wrong later, because this can be the "
+               "only older copy of a saved game, a settings file or a mod.",
+    "large": "Large only says something about the size. Windows and the games this app recognises are not in this list, but your own "
+             "videos, recordings, virtual machines and mod downloads can be. Check each file.",
+    "old": "Old only says that nobody changed the file for a long time. Photos, documents and films are often old and still "
+           "wanted. Consider moving them to another drive instead.",
+    "clipchamp": "This is where Clipchamp keeps the videos you imported and the projects you made. Deleting the files can "
+                 "break a project or lose the only copy of a video. Open Clipchamp and delete projects there instead.",
+    "appdata": "Apps keep real data here, next to things that are only cache. An app can forget your sign-in or settings, or "
+               "lose content it downloaded, such as mods. Nothing in Windows itself depends on it.",
+    "edgedata": "Your passwords, history and bookmarks are never listed. But websites can sign you out, work you did "
+                "offline in a website can be lost, and extensions can lose their settings.",
+    "keepinst": "The program keeps working. But Windows can ask for exactly this file when you repair, update or uninstall "
+                "it, and stop if the file is missing. The maker's website may no longer offer the same version.",
+    "games": "These files belong to something you have installed. A game or app that misses one can crash or refuse to "
+             "start, and a mod setup can break. Steam and other launchers can repair or download a game again, which "
+             "takes time. Your own mods and changes do not come back.",
+    "security": "Your antivirus needs these files. Without them it can stop protecting you, and Windows blocks most attempts "
+                "to delete them anyway.",
+}
+
+
+def risk_line(key):
+    """'High risk: ...' for categories that are not Safe, else ''."""
+    return "{} risk: {}".format(*RISK_TEXT[key]) if key in RISK_TEXT else ""
+
+
 CAT_KEYS = [c[0] for c in CATEGORIES]
 RISKS = ("Safe", "Review", "Careful", "Dangerous")       # order on screen
 CAT_INFO = {c[0]: c for c in CATEGORIES}
@@ -425,8 +515,8 @@ class Scanner:
         if IS_WIN:
             self.q.put(("phase", "Reading the list of installed apps..."))
         apps = installers.Installed() if IS_WIN else None
-        meaning = {"gone": "oldapps", "installed": "keepinst", "clipchamp": "clipchamp", "office": "officeadd"}
-        root_left = None
+        meaning = {"gone": "oldapps", "installed": "exeinst", "clipchamp": "clipchamp", "office": "officeadd"}
+        root_left = homes = None
         if IS_WIN:
             try:
                 removed = apps.leftovers()
@@ -437,6 +527,9 @@ class Scanner:
                 left_dirs[os.path.normcase(p)] = ("leftapps", title)
                 if os.path.normcase(p).startswith(here) and protected(p):
                     extra.append(p)
+            homes = games.Homes(apps.apps, apps.run)
+            for p, title in homes.idle.items():
+                left_dirs[os.path.normcase(p)] = ("modsoff", title)
             root_left = next((t for p, t in left_dirs.items() if here.startswith(p + "\\")), None)
 
         stack = [(self.root, root_flags, root_left, reader.add(self.root))]
@@ -454,6 +547,7 @@ class Scanner:
             d_low = os.path.normcase(d) + os.sep
             special = apps.folder(d) if apps else None
             onedrive_logs = "\\onedrive\\logs\\" in d_low
+            home = homes.name(d) if homes and not flags & F_DOWNLOADS else ""
             in_appdata = "\\appdata\\" in d_low or "\\programdata\\" in d_low
             in_edge = "\\microsoft\\edge\\user data\\" in d_low
             in_updater = "-updater\\" in d_low or "\\downloaded installations\\" in d_low
@@ -546,8 +640,8 @@ class Scanner:
                         loose = bool(flags & (F_DOWNLOADS | F_TEMP)) or in_updater
                         verdict, what = apps.check(e.path, loose)
                         if verdict == "installed" or verdict == "gone" and not flags & F_TEMP:
-                            results[meaning[verdict]].append(
-                                FileRec(e.path, size, mtime, meaning[verdict], group=what))
+                            to = "keepinst" if verdict == "installed" and ext == ".msi" else meaning[verdict]
+                            results[to].append(FileRec(e.path, size, mtime, to, group=what))
                             continue
 
                     if flags & F_SECURITY:         # before everything else
@@ -596,10 +690,15 @@ class Scanner:
                             results["edgedata"].append(FileRec(e.path, size, mtime, "edgedata", group=part))
                         continue
 
+                    # an installed game needs its files, however big, old or oddly named they are
+                    if home and (cat in ("large", "old", "installers", "appdata")
+                                 or cat == "temp" and not flags & F_TEMP and name_l not in TEMP_NAMES):
+                        cat = "games"
+
                     if find_dupes and size >= dupe_min and cat not in SAFE_CATS + ("security", "drivers", "setup"):
-                        pending.append(FileRec(e.path, size, mtime, cat))
+                        pending.append(FileRec(e.path, size, mtime, cat, group=home))
                     elif cat:
-                        results[cat].append(FileRec(e.path, size, mtime, cat))
+                        results[cat].append(FileRec(e.path, size, mtime, cat, group=home if cat == "games" else ""))
 
                 t = time.time()
                 if t - last_report > 0.15:
@@ -614,7 +713,9 @@ class Scanner:
                 return
             for rec in pending:
                 if rec in dupes:
-                    rec.cat, rec.note = "dupes", dupes[rec]
+                    rec.cat, rec.note = "games" if rec.group else "dupes", dupes[rec]
+                if rec.cat != "games":
+                    rec.group = ""
                 if rec.cat:
                     results[rec.cat].append(rec)
 
@@ -1197,6 +1298,10 @@ FUNCTIONS = [("clean", "Clean Up Files"), ("chart", "Where Is My Space?"), ("app
 ZOOM_MIN, ZOOM_MAX = 80, 200      # percent
 
 
+START = ("Press Scan to see what you can clean",
+         "Scanning only makes a list. Nothing is deleted until you tick files and confirm.")
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -1204,6 +1309,7 @@ class App:
         # sizes below are for a 100% display; sc() scales them (e.g. x2.25 at 225%)
         self.screen_scale = self.scale = max(1.0, root.winfo_fpixels("1i") / 96) if IS_WIN else 1.0
         self.actions = []        # the filled buttons, resized together with the rest
+        self.movers = []         # the moving icons
         self.iconed = []         # [(button, icon name, colour, has text)], redrawn when the size changes
 
         self.q = queue.Queue()
@@ -1216,7 +1322,7 @@ class App:
         self.sort_reverse = True
 
         self.settings = load_settings()
-        self.explain_asked = False           # the pop-up before "Explain this drive" was answered
+        self.explain_asked = False           # the pop-up before "Analyze this Drive" was answered
         self.unused = []         # rows for space on the same disk with no partition, only shown
         self.onedrive = []       # [(folder, size, files)] kept on this PC, only shown
         self._build_styles()
@@ -1238,10 +1344,11 @@ class App:
         self.iconed.append((button, name, color, text))
         return icons.put(button, name, self.sc(15), color, text)
 
-    def action(self, parent, text, command, icon, state="normal"):
-        """A filled button for something that starts or stops work."""
+    def action(self, parent, text, command, icon, state="normal", card=False):
+        """A filled button for something that starts or stops work. card: it lies on a white card."""
         self.actions = [b for b in self.actions if b.winfo_exists()]
-        self.actions.append(icons.ActionButton(parent, text, command, icon, self.bold, self.sc(16), state))
+        self.actions.append(icons.ActionButton(parent, text, command, icon, self.sc(16), state,
+                                               "On." if card and self.themed else ""))
         return self.actions[-1]
 
     def _on_function(self, _event=None):
@@ -1252,16 +1359,12 @@ class App:
         if IS_WIN and page == str(self.apps_tab):        # apps are listed for all drives at once
             self.drive_row.pack_forget()
         elif not self.drive_row.winfo_manager():
-            self.drive_row.pack(fill="x", padx=6, pady=4, before=self.tabs)
+            self.drive_row.pack(fill="x", padx=self.margin, pady=(0, self.gap), before=self.tabs)
 
     def _draw_function_icons(self):
         for i, (btn, name) in enumerate(self.function_btns):
             color = "#ffffff" if i == self.function.get() else "#00396b"
-            btn.configure(image=icons.get(name, self.sc(28), color, self.sc(10)), compound="left", foreground=color,
-                          activeforeground=color, padx=self.sc(8), pady=self.sc(14),
-                          activebackground="#00497f" if i == self.function.get() else "#b5d6f2")
-        self.title_label.pack_configure(pady=(self.sc(14), self.sc(10)))
-        self.chooser.pack_configure(pady=(0, self.sc(14)))
+            btn.configure(image=icons.get(name, self.sc(26), color, self.sc(10)), compound="left")
 
     def _size_window(self):
         """Open big enough that every button shows, but never bigger than the screen."""
@@ -1271,7 +1374,7 @@ class App:
         min_w, min_h = self._needed()
         min_w, min_h = min(min_w, max_w), min(min_h, max_h)
         w = min(max(self.sc(1200), min_w), max_w)
-        h = min(max(self.sc(760), min_h), max_h)
+        h = min(max(self.sc(820), min_h), max_h)
         root.minsize(min_w, min_h)
         # centre it above the taskbar (Windows' own choice can push the bottom off screen)
         x = (root.winfo_screenwidth() - w) // 2
@@ -1290,8 +1393,13 @@ class App:
         parts += [w for w in self.clean_page.winfo_children() if w is not self.list_frame]
         if self.drive_row not in parts:
             parts.append(self.drive_row)
-        return (max(w.winfo_reqwidth() for w in parts) + 12,
-                sum(w.winfo_reqheight() + 8 for w in parts) + self.sc(180 + 38))      # 38: around the function buttons
+        return (max(w.winfo_reqwidth() for w in parts) + 2 * self.margin,
+                sum(w.winfo_reqheight() + self.gap for w in parts) + self.sc(165))
+
+    def mover(self, parent, size, left=0, right=0):
+        """The moving icon for a place where work goes on."""
+        self.movers.append(icons.Mover(parent, lambda: self.sc(size), lambda: (self.sc(left), self.sc(right))))
+        return self.movers[-1]
 
     def set_zoom(self, percent, save=True):
         """Makes all text, buttons and icons bigger or smaller. Stops at what fits on the screen."""
@@ -1333,11 +1441,15 @@ class App:
         for button in self.actions:
             if button.winfo_exists():
                 button.resize(self.sc(16))
+        for mover in self.movers:
+            mover.resize()
         self._draw_function_icons()
+        self.root.update_idletasks()
+        for box in [self.path_box] + [w for w in self.opts.winfo_children() if w.winfo_class() == "TSpinbox"]:
+            box.configure(width=box.cget("width"))         # puts the text back in the middle of the taller box
         trees = [self.tree] + [t.tree for t in (getattr(self, n, None) for n in ("apps_tab", "report_tab", "space_tab")) if t]
         for tree in trees:
-            for col in ("#0",) + tuple(tree["columns"]):
-                tree.column(col, width=round(tree.column(col, "width") * self.scale / old))
+            tree.rescale(self.scale / old)
         for iid in self.tree.get_children():
             if iid.startswith("cat:"):
                 self.tree.item(iid, image=self.row_icon(iid[4:], RISK_COLORS[CAT_INFO[iid[4:]][2]]))
@@ -1347,6 +1459,13 @@ class App:
 
     def _set_style_sizes(self):
         style = ttk.Style()
+        if self.themed:
+            theme.use(style, self.scale)
+            style.configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + self.sc(9))
+            for kind in ("Accent.TButton", "Stop.TButton", "On.Accent.TButton", "On.Stop.TButton"):
+                style.configure(kind, font=self.bold)
+            style.configure("Function.TRadiobutton", font=self.large)
+            return
         style.configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + self.sc(3))
         more = self.scale / self.screen_scale - 1           # 0 at 100%: buttons grow a bit more than their text
         extra = max(0, round(8 * self.screen_scale * more))
@@ -1359,7 +1478,7 @@ class App:
         win.withdraw()
         win.transient(self.root)
         win.resizable(False, False)
-        foot = ttk.Frame(win, padding=(self.sc(14), self.sc(8), self.sc(14), self.sc(12)))
+        foot = ttk.Frame(win, padding=(self.sc(20), self.sc(12), self.sc(20), self.sc(18)))
         foot.pack(side="bottom", fill="x")
         area = ttk.Frame(win)
         area.pack(side="top", fill="both", expand=True)
@@ -1368,7 +1487,7 @@ class App:
         bar = ttk.Scrollbar(area, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=bar.set)
         canvas.pack(side="left", fill="both", expand=True)
-        body = ttk.Frame(canvas, padding=(self.sc(14), self.sc(8), self.sc(14), 0))
+        body = ttk.Frame(canvas, padding=(self.sc(20), self.sc(14), self.sc(20), 0))
         canvas.create_window(0, 0, window=body, anchor="nw")
         win.scrolls = False
 
@@ -1393,6 +1512,9 @@ class App:
         win.bind("<Next>", lambda e: scroll(12))
         win.canvas, win.fit = canvas, fit
         return body, foot
+
+    def _heading(self, body, text):
+        ttk.Label(body, text=text, font=self.title).pack(anchor="w", pady=(0, self.sc(4)))
 
     def _show_dialog(self, win, focus):
         """Centres the pop-up on the main window, keeps it on the screen, and waits until it is closed."""
@@ -1425,6 +1547,17 @@ class App:
         style = ttk.Style()
         if IS_WIN and "vista" in style.theme_names():
             style.theme_use("vista")
+        self.themed, heavy = False, None
+        if IS_WIN:
+            try:
+                heavy = theme.set_fonts()
+                theme.use(style, self.scale)
+                self.themed = True
+                self.root.configure(background=theme.BACK)
+            except Exception:                  # looks are never a reason not to start
+                log.exception("cannot use the Windows 11 look")
+                style.theme_use("vista")
+        self.margin, self.gap = self.sc(18), self.sc(12)      # around the window, and between its parts
         f = tkfont.nametofont("TkDefaultFont")
         self.bold = f.copy()
         self.bold.configure(weight="bold")
@@ -1434,55 +1567,57 @@ class App:
         self.large.configure(size=12, weight="bold")
         self.huge = f.copy()
         self.huge.configure(size=18, weight="bold")
+        if heavy:                              # Windows 11 uses a semibold font instead of a bold one
+            for font, family in ((self.bold, heavy[0]), (self.large, heavy[0]), (self.title, heavy[1]), (self.huge, heavy[1])):
+                font.configure(family=family, weight="normal")
         self.font_sizes = [(font, font.cget("size")) for font in
                            [tkfont.nametofont(n) for n in tkfont.names() if n.startswith("Tk") and n != "TkIconFont"]
                            + [self.bold, self.title, self.large, self.huge]]
         self._set_style_sizes()
 
     def _build_ui(self):
-        pad = dict(padx=6, pady=4)
+        margin, gap = self.margin, self.gap
+        on = "On." if self.themed else ""      # for things that lie on a white card
 
         # 1. what do you want to do?
-        self.title_label = ttk.Label(self.root, text="What do you want to do?", font=self.title)
-        self.title_label.pack()
         chooser = self.chooser = ttk.Frame(self.root)
-        chooser.pack(fill="x", padx=6)
+        chooser.pack(fill="x", padx=margin - self.sc(4), pady=(margin, gap))
         self.function = tk.IntVar(value=0)
         self.function_btns = []
         for i, (name, label) in enumerate(FUNCTIONS if IS_WIN else (FUNCTIONS[0], FUNCTIONS[3])):
-            btn = tk.Radiobutton(chooser, text=label, variable=self.function, value=i, indicatoron=False,
-                                 command=lambda: self.tabs.select(self.function.get()), font=self.large,
-                                 relief="flat", offrelief="flat", borderwidth=0, background="#cfe4f7",
-                                 selectcolor="#00396b", cursor="hand2",
-                                 highlightthickness=2, highlightbackground="#9cc5e8", highlightcolor="#000000")
-            btn.grid(row=0, column=i, sticky="nsew", padx=6)
+            btn = ttk.Radiobutton(chooser, text=label, variable=self.function, value=i, cursor="hand2",
+                                  command=lambda: self.tabs.select(self.function.get()),
+                                  style="Function.TRadiobutton" if self.themed else "Toolbutton")
+            btn.grid(row=0, column=i, sticky="nsew", padx=self.sc(4))
             chooser.columnconfigure(i, weight=1, uniform="function")
             self.function_btns.append((btn, name))
 
         # 2. where?
-        top = self.drive_row = ttk.Frame(self.root)
-        top.pack(fill="x", **pad)
-        ttk.Label(top, text="Drive or folder:").pack(side="left")
+        card = dict(style="Card.TFrame") if self.themed else {}
+        top = self.drive_row = ttk.Frame(self.root, padding=(self.sc(16), self.sc(10)), **card)
+        top.pack(fill="x", padx=margin, pady=(0, gap))
+        ttk.Label(top, text="Drive or folder", style=on + "TLabel").pack(side="left")
         self.path_var = tk.StringVar()
-        self.path_box = ttk.Combobox(top, textvariable=self.path_var, width=50)
-        self.path_box.pack(side="left", padx=4)
+        self.path_box = ttk.Combobox(top, textvariable=self.path_var, width=40)
+        self.path_box.pack(side="left", padx=self.sc(10))
         self.path_box.bind("<<ComboboxSelected>>", lambda e: self._update_space())
         self.path_box.bind("<FocusOut>", lambda e: self._update_space())
-        self.icon(ttk.Button(top, text="Browse...", command=self.browse), "browse").pack(side="left")
-        self.icon(ttk.Button(top, text="↻", width=3, command=self.refresh_drives), "refresh",
-                  text=False).pack(side="left", padx=2)
+        self.icon(ttk.Button(top, text="Browse...", style=on + "TButton", command=self.browse), "browse").pack(side="left")
+        again = self.icon(ttk.Button(top, text="↻", style=on + "TButton", command=self.refresh_drives), "refresh", text=False)
+        again.pack(side="left", padx=self.sc(6))
+        self.refresh_tip = space_view.Tip(again, "Refresh", self)
         self.space_var = tk.StringVar()
-        ttk.Label(top, textvariable=self.space_var).pack(side="left", padx=12)
+        ttk.Label(top, textvariable=self.space_var, style=on + "TLabel").pack(side="left", padx=self.sc(10))
         self.bin_var = tk.StringVar()
         if IS_WIN:
-            self.bin_btn = self.icon(ttk.Button(top, text="Empty...", command=self.empty_recycle_bin), "bin")
+            self.bin_btn = self.icon(ttk.Button(top, text="Empty...", style=on + "TButton", command=self.empty_recycle_bin), "bin")
             self.bin_btn.pack(side="right")
-            ttk.Label(top, textvariable=self.bin_var).pack(side="right", padx=6)
+            ttk.Label(top, textvariable=self.bin_var, style=on + "TLabel").pack(side="right", padx=self.sc(10))
 
         # 3. one page per function; the buttons above choose the page
         ttk.Style().layout("Pages.TNotebook.Tab", [])
         self.tabs = ttk.Notebook(self.root, style="Pages.TNotebook")
-        self.tabs.pack(fill="both", expand=True, **pad)
+        self.tabs.pack(fill="both", expand=True, padx=margin)
         page = self.clean_page = ttk.Frame(self.tabs)
         self.tabs.add(page)
         if IS_WIN:
@@ -1495,8 +1630,8 @@ class App:
         self.tabs.add(self.space_tab)
         self.tabs.bind("<<NotebookTabChanged>>", self._on_function)
 
-        opts = ttk.LabelFrame(page, text="What to look for")
-        opts.pack(fill="x", pady=4)
+        opts = self.opts = ttk.Frame(page, padding=(self.sc(16), self.sc(10)), **card)
+        opts.pack(fill="x")
         self.large_mb = tk.IntVar(value=500)
         self.old_days = tk.IntVar(value=730)
         self.old_min_mb = tk.IntVar(value=50)
@@ -1506,50 +1641,55 @@ class App:
         def spin(parent, var, lo, hi, inc, width=7):
             return ttk.Spinbox(parent, from_=lo, to=hi, increment=inc, textvariable=var, width=width)
 
-        ttk.Label(opts, text="Large file ≥").grid(row=0, column=0, sticky="w", padx=6, pady=4)
-        spin(opts, self.large_mb, 10, 1_000_000, 100).grid(row=0, column=1)
-        ttk.Label(opts, text="MB").grid(row=0, column=2, sticky="w", padx=(2, 20))
-        ttk.Label(opts, text="Old file: unchanged for").grid(row=0, column=3, sticky="w")
-        spin(opts, self.old_days, 30, 36500, 30).grid(row=0, column=4, padx=2)
-        ttk.Label(opts, text="days and ≥").grid(row=0, column=5)
-        spin(opts, self.old_min_mb, 0, 1_000_000, 10).grid(row=0, column=6, padx=2)
-        ttk.Label(opts, text="MB").grid(row=0, column=7, sticky="w", padx=(2, 20))
-        ttk.Checkbutton(opts, text="Find duplicates ≥", variable=self.find_dupes).grid(row=0, column=8)
-        spin(opts, self.dupe_min_mb, 0, 1_000_000, 1).grid(row=0, column=9, padx=2)
-        ttk.Label(opts, text="MB  (slower)").grid(row=0, column=10, sticky="w")
-
-        opts.columnconfigure(11, weight=1)
-        self.scan_btn = self.action(opts, "Scan", self.start_scan, "scan")
-        self.scan_btn.grid(row=0, column=12, padx=(12, 6), pady=6)
-        self.cancel_btn = self.action(opts, "Stop", self.stop, "stop", state="disabled")
-        self.cancel_btn.grid(row=0, column=13, padx=(0, 6))
+        def say(text, left=6, right=6):
+            ttk.Label(opts, text=text, style=on + "TLabel").pack(side="left", padx=(self.sc(left), self.sc(right)))
+        say("Large files over", 0)
+        spin(opts, self.large_mb, 10, 1_000_000, 100, 5).pack(side="left")
+        say("MB", 6, 18)
+        say("Old files over", 0)
+        spin(opts, self.old_days, 30, 36500, 30, 4).pack(side="left")
+        say("days and")
+        spin(opts, self.old_min_mb, 0, 1_000_000, 10, 4).pack(side="left")
+        say("MB", 6, 18)
+        ttk.Checkbutton(opts, text="Duplicates over", variable=self.find_dupes, style=on + "TCheckbutton").pack(side="left")
+        spin(opts, self.dupe_min_mb, 0, 1_000_000, 1, 3).pack(side="left", padx=(self.sc(6), 0))
+        say("MB")
+        self.cancel_btn = self.action(opts, "Stop", self.stop, "stop", "disabled", card=True)
+        self.cancel_btn.pack(side="right")
+        self.scan_btn = self.action(opts, "Scan", self.start_scan, "scan", card=True)
+        self.scan_btn.pack(side="right", padx=(self.sc(16), self.sc(8)))
 
         # results
         banner = ttk.Frame(page)
-        banner.pack(fill="x", pady=(2, 2))
-        self.headline_var = tk.StringVar(value="Press Scan to see what you can clean")
-        self.subline_var = tk.StringVar(value="Scanning only makes a list. Nothing is deleted until you tick files and confirm.")
-        ttk.Label(banner, textvariable=self.headline_var, font=self.huge).pack()
-        ttk.Label(banner, textvariable=self.subline_var).pack()
-        mid = self.list_frame = ttk.Frame(page)
+        banner.pack(fill="x", pady=gap)
+        self.clean_mover = self.mover(banner, 36, right=12)
+        self.clean_mover.pack(side="left")
+        self.headline_var, self.subline_var = tk.StringVar(value=START[0]), tk.StringVar(value=START[1])
+        ttk.Label(banner, textvariable=self.headline_var, font=self.huge).pack(anchor="w")
+        ttk.Label(banner, textvariable=self.subline_var, style="Soft.TLabel").pack(anchor="w")
+        mid = self.list_frame = ttk.Frame(page, padding=self.sc(6), **card)
         mid.pack(fill="both", expand=True)
         cols = ("count", "size", "modified", "folder", "note")
-        self.tree = ttk.Treeview(mid, columns=cols, selectmode="extended")
+        self.tree = space_view.WideTree(mid, columns=cols, selectmode="extended")
         self.tree.heading("#0", text="Name", command=lambda: self.sort_by("name"))
         self.tree.heading("count", text="Files")
         self.tree.column("count", width=self.sc(70), anchor="e", stretch=False)
         self.tree.heading("size", text="Size ▼", command=lambda: self.sort_by("size"))
         self.tree.heading("modified", text="Modified", command=lambda: self.sort_by("mtime"))
-        self.tree.heading("folder", text="Folder", command=lambda: self.sort_by("folder"))
-        self.tree.heading("note", text="Kept copy (newest)")
-        self.tree.column("#0", width=self.sc(330), minwidth=self.sc(150))
+        self.tree.heading("folder", text="Risk / Location", command=lambda: self.sort_by("folder"))
+        self.tree.column("#0", width=self.sc(320), minwidth=self.sc(150))
         self.tree.column("size", width=self.sc(90), anchor="e", stretch=False)
         self.tree.column("modified", width=self.sc(95), anchor="center", stretch=False)
-        self.tree.column("folder", width=self.sc(430))
-        self.tree.column("note", width=self.sc(200))
+        self.tree.column("folder", width=self.sc(380))
+        self.tree.heading("note", text="Duplicate of (this one stays)")
+        self.tree.column("note", width=self.sc(230))
+        for col in ("#0",) + cols:              # titles line up with what is below them
+            self.tree.heading(col, anchor=self.tree.column(col, "anchor"))
+        self.tree.ready(self.bold, ("note",))
         ys = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         xs = ttk.Scrollbar(mid, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        self.tree.configure(yscrollcommand=lambda a, b: space_view.show_bar(ys, a, b),
+                            xscrollcommand=lambda a, b: space_view.show_bar(xs, a, b))
         self.tree.grid(row=0, column=0, sticky="nsew")
         ys.grid(row=0, column=1, sticky="ns")
         xs.grid(row=1, column=0, sticky="ew")
@@ -1568,11 +1708,16 @@ class App:
         self.tree.bind("<Double-1>", self._on_double)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Button-3>", self._on_right_click)
+        self.hint = self.hint_row = self.hint_timer = None
+        self.tree.bind("<Motion>", self._on_hover)
+        for event in ("<Leave>", "<MouseWheel>", "<Destroy>"):
+            self.tree.bind(event, self._hide_hint, add="+")
         if IS_MAC:
             self.tree.bind("<Button-2>", self._on_right_click)
 
         self.menu = tk.Menu(self.root, tearoff=0)
         self.menu.add_command(label="Show in folder", command=lambda: self._ctx(reveal_in_file_manager))
+        self.menu.add_command(label="Show the copy that stays", command=lambda: self._ctx(reveal_in_file_manager, True))
         self.menu.add_command(label="Open file", command=lambda: self._ctx(open_file))
         self.menu.add_command(label="Copy path", command=lambda: self._ctx(self._copy))
         self.menu.add_separator()
@@ -1584,21 +1729,21 @@ class App:
                                            "Double-click a file to show it in Explorer, right-click for more.")
         self.desc_label = ttk.Label(page, textvariable=self.desc_var, wraplength=self.sc(1150), justify="left")
         bottom = ttk.Frame(page)
-        bottom.pack(side="bottom", fill="x", pady=4)
-        self.desc_label.pack(side="bottom", fill="x", pady=4)
+        bottom.pack(side="bottom", fill="x", pady=(0, gap))
+        self.desc_label.pack(side="bottom", fill="x", pady=gap)
         mid.pack_forget()                   # the list comes last, so it shrinks before the buttons do
         mid.pack(fill="both", expand=True)
         self.icon(ttk.Button(bottom, text="Tick all 'Safe' categories", command=self.tick_safe),
                   "tick", "#1a7f37").pack(side="left")
-        self.icon(ttk.Button(bottom, text="Untick all", command=self.untick_all), "untick").pack(side="left", padx=4)
+        self.icon(ttk.Button(bottom, text="Untick all", command=self.untick_all), "untick").pack(side="left", padx=self.sc(8))
         self.sel_var = tk.StringVar(value="Nothing ticked")
-        ttk.Label(bottom, textvariable=self.sel_var, font=self.bold).pack(side="left", padx=12)
+        ttk.Label(bottom, textvariable=self.sel_var, font=self.bold).pack(side="left", padx=self.sc(10))
 
         self.delete_btn = self.action(bottom, "Clean ticked files", self.delete_checked, "clean", state="disabled")
         self.delete_btn.pack(side="right")
         self.mode = tk.StringVar(value="trash" if HAVE_TRASH else "permanent")
         ttk.Radiobutton(bottom, text="Delete permanently", value="permanent",
-                        variable=self.mode).pack(side="right", padx=6)
+                        variable=self.mode).pack(side="right", padx=self.sc(16))
         rb = ttk.Radiobutton(bottom, text="Move to Recycle Bin" if IS_WIN else "Move to Trash",
                              value="trash", variable=self.mode)
         rb.pack(side="right")
@@ -1606,15 +1751,16 @@ class App:
             rb.configure(state="disabled")
 
         self.status_var = tk.StringVar(value="Ready")
-        status = ttk.Frame(self.root, relief="sunken")
-        status.pack(fill="x", side="bottom")
+        status = ttk.Frame(self.root)
+        status.pack(fill="x", side="bottom", padx=margin, pady=self.sc(8), before=self.tabs)     # never cut off
+        ttk.Frame(self.root, style="Line.TFrame", height=max(1, self.sc(1))).pack(fill="x", side="bottom", before=self.tabs)
         self.zoom_var = tk.DoubleVar(value=100)
         self.zoom_text = tk.StringVar(value="100%")
-        ttk.Label(status, textvariable=self.zoom_text, width=5, anchor="e").pack(side="right", padx=(0, 6))
+        ttk.Label(status, textvariable=self.zoom_text, width=5, anchor="e").pack(side="right")
         slider = ttk.Scale(status, from_=ZOOM_MIN, to=ZOOM_MAX, variable=self.zoom_var, length=self.sc(130),
                            command=lambda v: self.zoom_text.set(f"{round(float(v) / 10) * 10}%"))
         slider.pack(side="right", pady=2)
-        ttk.Label(status, text="Text and button size:").pack(side="right", padx=(12, 4))
+        ttk.Label(status, text="Text size").pack(side="right", padx=(self.sc(16), self.sc(8)))
         slider.bind("<ButtonRelease-1>", lambda e: self.root.after_idle(lambda: self.set_zoom(self.zoom_var.get())))
         for key in ("<KeyRelease-Left>", "<KeyRelease-Right>"):
             slider.bind(key, lambda e: self.set_zoom(self.zoom + (10 if e.keysym == "Right" else -10)))
@@ -1624,11 +1770,16 @@ class App:
         self.root.bind("<Control-0>", lambda e: self.set_zoom(100))
         self.detailed_log = tk.BooleanVar(value=True)
         ttk.Checkbutton(status, text="Detailed log", variable=self.detailed_log,
-                        command=self._set_log_level).pack(side="right", padx=4)
-        self.icon(ttk.Button(status, text="Open log", command=self.open_log), "log").pack(side="right", padx=2, pady=2)
-        self.icon(ttk.Button(status, text="Tips", command=self.show_tips), "tips").pack(side="right", padx=2, pady=2)
+                        command=self._set_log_level).pack(side="right", padx=self.sc(8))
+        self.icon(ttk.Button(status, text="Open log", command=self.open_log), "log").pack(side="right", padx=(self.sc(6), 0))
+        self.icon(ttk.Button(status, text="Tips", command=self.show_tips), "tips").pack(side="right", padx=(self.sc(6), 0))
+        if IS_WIN:
+            self.update_btn = self.icon(ttk.Button(status, text="Updates", command=self.check_updates), "refresh")
+            self.update_btn.pack(side="right", padx=(self.sc(6), 0))
         # packed last, so a long message is cut off instead of pushing the slider away
-        ttk.Label(status, textvariable=self.status_var, width=10).pack(side="left", padx=6, fill="x", expand=True)
+        self.status_mover = self.mover(status, 18, right=8)
+        self.status_mover.pack(side="left")
+        ttk.Label(status, textvariable=self.status_var, width=10, style="Soft.TLabel").pack(side="left", fill="x", expand=True)
 
     # ---- drive selection ----------------------------------------------
     def refresh_drives(self):
@@ -1667,7 +1818,7 @@ class App:
                 "first to make sure nothing is missing.", icon="warning", default="no"):
             log.info("emptying the Recycle Bin cancelled at confirmation")
             return
-        self._busy(True)
+        self._busy(True, "clean")
         self.cancel_btn.configure(state="disabled")      # emptying cannot be stopped
         self.bin_btn.configure(state="disabled")
         self.status_var.set("Emptying the Recycle Bin...")
@@ -1740,8 +1891,8 @@ class App:
         logo = icons.app_icon(self.sc(48))
         if logo:
             ttk.Label(head, image=logo).pack(side="left", padx=(0, self.sc(12)))
-        title = tkfont.nametofont("TkDefaultFont").copy()
-        title.configure(size=round(16 * self.zoom / 100), weight="bold")
+        title = self.title.copy()
+        title.configure(size=round(16 * self.zoom / 100))
         win.title_font = title                   # Tk forgets fonts nobody holds on to
         words = ttk.Frame(head)
         words.pack(side="left", fill="x")
@@ -1759,7 +1910,7 @@ class App:
         choices = [("clean", "Find files to clean", "Junk, duplicates, leftovers and big files, sorted by how safe they are.", mid)
                    for mid in self.tabs.tabs()[:1]]
         if IS_WIN:
-            choices += [("chart", "See where my space went", "Explains everything on a drive, also what Windows does "
+            choices += [("chart", "See where my space went", "Analyzes everything on a drive, also what Windows does "
                          "not show you.", self.report_tab),
                         ("apps", "See my apps and games", "Sizes of everything installed. Uninstall what you don't use.",
                          self.apps_tab)]
@@ -1782,24 +1933,100 @@ class App:
         win.protocol("WM_DELETE_WINDOW", done)
         self._show_dialog(win, first)
 
+    # ---- install and update ---------------------------------------------
+    def check_updates(self):
+        """Asks GitHub for the newest version. Only runs when the user presses the button."""
+        if self.worker is not None and self.worker.is_alive():
+            messagebox.showinfo(APP_NAME, "Wait until the current scan or clean-up is done, or press Stop first.")
+            return
+        self.update_btn.configure(state="disabled")
+        self.status_var.set("Asking GitHub for the newest version...")
+        self._in_background(setup_app.newest, self._update_found)
+
+    def _in_background(self, fn, then):
+        """Runs fn in a thread, then calls then(result, error) in the window's own thread."""
+        out = []
+
+        def run():
+            try:
+                out.append((fn(), None))
+            except Exception as exc:
+                log.warning("update: %s", exc)
+                out.append((None, exc))
+
+        def poll():
+            if out:
+                self.status_mover.stop()
+                then(*out[0])
+            else:
+                self.root.after(100, poll)
+        threading.Thread(target=run, daemon=True).start()
+        self.status_mover.start("busy")
+        poll()
+
+    def _update_done(self, text):
+        self.update_btn.configure(state="normal")
+        self.status_var.set(text)
+
+    def _update_found(self, found, error):
+        if error:
+            self._update_done("Could not check for updates.")
+            messagebox.showinfo(APP_NAME, f"Could not check for updates: {error}\n\nYou can look for yourself at\n"
+                                          f"{setup_app.PAGE}/releases")
+            return
+        ver, url, digest = found
+        log.info("update: newest is %s, this is %s", ver, APP_VERSION)
+        if setup_app.number(ver) <= setup_app.number(APP_VERSION):
+            self._update_done(f"You have the newest version ({APP_VERSION}).")
+            messagebox.showinfo(APP_NAME, f"You have the newest version ({APP_VERSION}).")
+            return
+        if FROZEN and not setup_app.same(setup_app.installed()[1], sys.executable):       # the download that just runs
+            self._update_done(f"Version {ver} is available.")
+            if messagebox.askyesno(APP_NAME, f"Version {ver} is available. You have {APP_VERSION}.\n\nOpen the download page?"):
+                os.startfile(setup_app.PAGE + "/releases/latest")
+            return
+        if not FROZEN:
+            self._update_done(f"Version {ver} is available.")
+            messagebox.showinfo(APP_NAME, f"Version {ver} is available, you have {APP_VERSION}. You run the code itself, so get "
+                                          f"the new code from\n{setup_app.PAGE}")
+            return
+        if not messagebox.askyesno(APP_NAME, f"Version {ver} is available. You have {APP_VERSION}.\n\nDownload it from GitHub and "
+                                             "install it now? The app then restarts. Your settings stay."):
+            self._update_done(f"Version {ver} is available.")
+            return
+        self.status_var.set(f"Downloading version {ver}...")
+        self._in_background(lambda: setup_app.download(url, digest), self._update_ready)
+
+    def _update_ready(self, path, error):
+        if not error:
+            try:
+                setup_app.start(path, "--install")
+                self.root.after(50, self.root.destroy)
+                return
+            except OSError as exc:
+                error = exc
+        self._update_done("The update did not work.")
+        messagebox.showerror(APP_NAME, f"The update did not work: {error}\n\nNothing was changed.")
+
     def before_explain(self):
-        """Pop-up before "Explain this drive" when not administrator. True = go on without those rights.
+        """Pop-up before "Analyze this Drive" when not administrator. True = go on without those rights.
         Shown once each time the app runs."""
         if not IS_WIN or is_admin() or self.explain_asked:
             return True
         win = tk.Toplevel(self.root)
-        win.title("Before you explain a drive")
+        win.title("Before you analyze a drive")
         body, foot = self._dialog(win)
+        self._heading(body, "Before you analyze a drive")
         for title, text in (
                 ("You are not running as administrator",
                  "Windows hides some of its own folders from normal users: crash dumps, data of Windows services, "
                  "restore points. On the Windows drive that can be many GB. It will show up as 'Not readable' "
-                 "instead of being explained."),
+                 "instead of being analyzed."),
                 ("What happens if you restart",
-                 "Windows asks for permission, then the app opens again on this page and explains the same drive "
+                 "Windows asks for permission, then the app opens again on this page and analyzes the same drive "
                  "by itself."),
                 ("This only looks",
-                 "Explaining a drive never deletes anything. It usually takes less than a minute.")):
+                 "Analyzing a drive never deletes anything. It usually takes less than a minute.")):
             ttk.Label(body, text=title, font=self.bold).pack(anchor="w", pady=(self.sc(8), 0))
             ttk.Label(body, text=text, wraplength=self.sc(520), justify="left").pack(anchor="w")
         result = []
@@ -1815,7 +2042,7 @@ class App:
         first = self.action(foot, "Quit and restart as administrator", admin, "admin")
         first.pack(side="left")
         ttk.Button(foot, text="Cancel", command=win.destroy).pack(side="right")
-        ttk.Button(foot, text="Explain anyway", command=go_on).pack(side="right", padx=self.sc(6))
+        ttk.Button(foot, text="Analyze anyway", command=go_on).pack(side="right", padx=self.sc(6))
         win.bind("<Escape>", lambda e: win.destroy())
         win.bind("<Return>", lambda e: win.focus_get().invoke() if hasattr(win.focus_get(), "invoke") else None)
         self._show_dialog(win, first)
@@ -1826,17 +2053,18 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("Before you scan" if before_scan else "Tips")
         body, foot = self._dialog(win)
-        wrap = self.sc(560)
+        wrap, numbers = self.sc(560), iter("123456789")
+        self._heading(body, "Before you scan" if before_scan else "Tips for a safe clean-up")
 
         def section(title, text="", var=None):
-            ttk.Label(body, text=title, font=self.bold).pack(anchor="w", pady=(self.sc(8), 0))
+            ttk.Label(body, text=f"{next(numbers)}. {title}", font=self.bold).pack(anchor="w", pady=(self.sc(8), 0))
             lab = ttk.Label(body, wraplength=wrap, justify="left")
             lab.configure(**({"textvariable": var} if var else {"text": text}))
             lab.pack(anchor="w")
             return lab
 
         open_var = tk.StringVar()
-        open_lab = section("1. Close your browsers and game launchers", var=open_var)
+        open_lab = section("Close your browsers and game launchers", var=open_var)
 
         def check():
             names = running_programs()
@@ -1898,22 +2126,8 @@ class App:
         close_btn.pack(side="left", padx=self.sc(6))
         if not IS_WIN:
             close_btn.pack_forget()
-        section("2. Scanning does not delete anything",
-                "It only makes a list. Nothing is removed until you tick files, press 'Clean ticked "
-                "files' and confirm. A whole drive can take a few minutes.")
-        section("3. What the labels mean",
-                "Safe: junk that programs normally recreate. Still worth a quick look.\n"
-                "Review: probably not needed, but check the list first.\n"
-                "Careful: may be files you want. Check each one.\n"
-                "Dangerous: antivirus files. Leave them alone.\n"
-                "OneDrive: only shown, never deleted here, because that would delete the files from the cloud "
-                "and your other devices too.")
-        section("4. Start small",
-                "Clean one category at a time, then use your PC for a day. Files go to the Recycle Bin "
-                "(unless you pick 'Delete permanently'), so you can restore them. The space is only "
-                "freed when you empty it.")
         if IS_WIN and not is_admin():
-            section("5. Some files need an administrator",
+            section("Some files need an administrator",
                     "Unless you start the app as administrator, some files are invisible to the scan or cannot be "
                     "deleted. These are mostly Windows' own leftovers; everything else works normally.")
 
@@ -1922,7 +2136,21 @@ class App:
                     finish(False)
             icons.put(ttk.Button(body, text="Quit and restart as administrator", command=admin), "admin",
                       self.sc(15)).pack(anchor="w", pady=(self.sc(4), 0))
-
+        section("Scanning does not delete anything",
+                "It only makes a list. Nothing is removed until you tick files, press 'Clean ticked "
+                "files' and confirm. A whole drive can take a few minutes.")
+        section("What the labels mean",
+                "Safe: junk that programs normally recreate. Still worth a quick look.\n"
+                "Review: often not needed, but check the list first.\n"
+                "Careful: something may stop working or be lost. Check each one.\n"
+                "Dangerous: antivirus files. Leave them alone.\n"
+                "Rest the mouse on a yellow or red group to see what can go wrong.\n"
+                "OneDrive: only shown, never deleted here, because that would delete the files from the cloud "
+                "and your other devices too.")
+        section("Start small",
+                "Clean one category at a time, then use your PC for a day. Files go to the Recycle Bin "
+                "(unless you pick 'Delete permanently'), so you can restore them. The space is only "
+                "freed when you empty it.")
         hide = tk.BooleanVar(value=bool(self.settings.get("hide_tips")))
         result = []
 
@@ -1957,7 +2185,16 @@ class App:
         self.cancel.set()
         self.status_var.set("Stopping...")
 
-    def _busy(self, busy):
+    def _busy(self, busy, kind="scan"):
+        if busy:
+            self.clean_mover.start(kind)
+        else:
+            self.clean_mover.stop()
+            if self.headline_var.get() == "Scanning...":         # stopped or failed: there is no result
+                self.headline_var.set(START[0])
+                self.subline_var.set(START[1])
+            elif self.headline_var.get() == "Cleaning...":
+                self._update_headline()
         self.scan_btn.configure(state="disabled" if busy else "normal")
         self.cancel_btn.configure(state="normal" if busy else "disabled")
         self.delete_btn.configure(state="disabled" if busy or not self._any_checked() else "normal")
@@ -2030,7 +2267,7 @@ class App:
             self.sort_reverse = key in ("size", "mtime")
         arrow = " ▼" if self.sort_reverse else " ▲"
         names = {"#0": ("name", "Name"), "size": ("size", "Size"),
-                 "modified": ("mtime", "Modified"), "folder": ("folder", "Folder")}
+                 "modified": ("mtime", "Modified"), "folder": ("folder", "Risk / Location")}
         for col, (k, label) in names.items():
             self.tree.heading(col, text=label + (arrow if k == key else ""))
         self._populate()
@@ -2038,19 +2275,20 @@ class App:
     def _populate(self):
         open_cats = {iid for iid in self.tree.get_children() if self.tree.item(iid, "open")}
         open_groups = {title for iid, (title, _) in self.groups.items() if self.tree.item(iid, "open")}
+        self._hide_hint()
         self.tree.delete(*self.tree.get_children())
         self.item_rec.clear()
         self.groups.clear()
         totals = {k: sum(r.size for r in self.results.get(k, [])) for k in CAT_KEYS}
-        # colours stay together; the biggest category comes first within each colour
-        for key, label, risk, _ in sorted(CATEGORIES, key=lambda c: (RISKS.index(c[2]), -totals[c[0]])):
+        # colours stay together, yellow is split into low and higher risk; then the biggest category comes first
+        for key, label, risk, _ in sorted(CATEGORIES, key=lambda c: (RISKS.index(c[2]), c[2] == "Review" and LEVELS.index(RISK_TEXT[c[0]][0]), -totals[c[0]])):
             recs = self.results.get(key, [])
             if not recs:
                 continue
             cid = "cat:" + key
             total = totals[key]
             self.tree.insert("", "end", iid=cid, text="", open=cid in open_cats,
-                             values=(f"{len(recs):,}", human(total), "", f"{risk} — click ▸ to see the files", ""),
+                             values=(f"{len(recs):,}", human(total), "", f"{RISK_TEXT[key][0]} risk — hover to see why" if key in RISK_TEXT else f"{risk} — click ▸ to see the files", ""),
                              tags=("cat", risk), image=self.row_icon(key, RISK_COLORS[risk]))
             shown = self._sorted(recs)
             if any(r.group for r in recs):
@@ -2111,7 +2349,7 @@ class App:
 
     def _update_headline(self):
         junk = sum(r.size for k in SAFE_CATS for r in self.results.get(k, []))
-        review = sum(r.size for k in CAT_KEYS if k not in SAFE_CATS + ("security",) for r in self.results.get(k, []))
+        review = sum(r.size for k in CAT_KEYS if k not in SAFE_CATS + ("security", "games") for r in self.results.get(k, []))
         self.headline_var.set(f"{human(junk)} of junk files found")
         self.subline_var.set(f"plus {human(review)} of other files to review"
                              f"   •   {self.space_var.get()}")
@@ -2188,6 +2426,8 @@ class App:
         x0 = event.x
         while x0 > 0 and "text" in self.tree.identify_element(x0 - 1, event.y):
             x0 -= 1
+        if x0 == 0 and self.tree.xview()[0] > 0:
+            return   # scrolled sideways: the box itself is out of sight
         font = self.bold if iid.startswith("cat:") else tkfont.nametofont("TkDefaultFont")
         if event.x - x0 <= font.measure(BOX_ON + " "):
             self._after_toggle([self._toggle(iid)])
@@ -2248,10 +2488,55 @@ class App:
             self.desc_var.set(UNUSED_TEXT)
             return
         _, label, risk, desc = CAT_INFO[key]
-        text = f"{label}  [{risk}]: {desc}"
+        level = f", {RISK_TEXT[key][0].lower()} risk" if key in RISK_TEXT else ""
+        text = f"{label}  [{risk}{level}]: {desc}"
         if iid in self.item_rec:
             text = self.item_rec[iid].path + "\n" + text
         self.desc_var.set(text)
+
+    # ---- risk explanation next to the mouse ------------------------------
+    def _on_hover(self, event):
+        row = self.tree.identify_row(event.y)
+        rec = self.item_rec.get(row)
+        row = row if row.startswith("cat:") and row[4:] in RISK_MORE or rec and rec.note else None
+        if row != self.hint_row:
+            self._hide_hint()
+            self.hint_row = row
+            if row:
+                self.hint_timer = self.root.after(350, self._show_hint, row, event.x_root, event.y_root)
+
+    def _hide_hint(self, _event=None):
+        if self.hint_timer:
+            self.root.after_cancel(self.hint_timer)
+        if self.hint:
+            self.hint.destroy()
+        self.hint = self.hint_row = self.hint_timer = None
+
+    def _show_hint(self, row, x, y):
+        self.hint_timer = None
+        rec = self.item_rec.get(row)
+        key = rec.cat if rec else row[4:]
+        color = RISK_COLORS[CAT_INFO[key][2]] if key != "security" else "#a40e26"
+        if rec:                                # a duplicate: which copy stays
+            title, text = "Duplicate: a newer, identical copy stays", f"This file:\n{rec.path}\n\nThe copy that stays:\n{rec.note}"
+        else:
+            title, text = f"{CAT_INFO[key][1]}: {RISK_TEXT[key][0].lower()} risk", RISK_MORE[key]
+        self.hint = win = tk.Toplevel(self.root, background=color)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        box = tk.Frame(win, background="#ffffff", padx=self.sc(12), pady=self.sc(9))
+        box.pack(padx=1, pady=1)
+        tk.Label(box, text=title, font=self.bold, foreground=color,
+                 background="#ffffff").pack(anchor="w")
+        tk.Label(box, text=text, wraplength=self.sc(560 if rec else 430), justify="left", foreground="#1b1b1b",
+                 background="#ffffff").pack(anchor="w", pady=(self.sc(4), 0))
+        win.update_idletasks()
+        w, h, gap = win.winfo_reqwidth(), win.winfo_reqheight(), self.sc(18)
+        edge = self.root.winfo_rootx() + self.root.winfo_width()         # stay on the window's own screen
+        low = self.root.winfo_rooty() + self.root.winfo_height()
+        win.geometry(f"+{min(x + gap, edge - w)}+{y + gap if y + gap + h <= low else y - gap - h}")
+        win.deiconify()
 
     def _on_double(self, event):
         iid = self.tree.identify_row(event.y)
@@ -2273,15 +2558,16 @@ class App:
             self.tree.selection_set(iid)
         self.ctx_iid = iid
         state = "normal" if iid in self.item_rec else "disabled"
-        for idx in (0, 1, 2):
+        for idx in (0, 2, 3):
             self.menu.entryconfigure(idx, state=state)
+        self.menu.entryconfigure(1, state="normal" if iid in self.item_rec and self.item_rec[iid].note else "disabled")
         self.menu.tk_popup(event.x_root, event.y_root)
 
-    def _ctx(self, fn):
+    def _ctx(self, fn, stays=False):
         r = self.item_rec.get(getattr(self, "ctx_iid", ""))
         if r:
             try:
-                fn(r.path)
+                fn(r.note if stays else r.path)
             except OSError as exc:
                 messagebox.showerror(APP_NAME, str(exc))
 
@@ -2314,24 +2600,15 @@ class App:
                 "to actually free the space. Files that cannot go to the Recycle Bin (too big, "
                 "or path too long) are left alone and listed afterwards.")
         if careful:
-            msg += (f"\n\n{careful:,} of them are in 'Review' or 'Careful' categories "
-                    "(not necessarily junk). Make sure you checked them.")
+            msg += f"\n\n{careful:,} of them are not in a Safe category. What can go wrong:"
+            ticked = {r.cat for r in recs if r.cat in RISK_TEXT}
+            for key in sorted(ticked, key=lambda k: -LEVELS.index(RISK_TEXT[k][0])):
+                msg += f"\n\u2022 {CAT_INFO[key][1]}. {risk_line(key)}."
         danger = sum(1 for r in recs if CAT_INFO[r.cat][2] == "Dangerous")
         if danger:
             msg = (f"STOP: {danger:,} of the ticked files belong to Windows Defender, your antivirus. "
                    "Deleting them can break your protection against viruses. Press No and untick "
                    "'Windows Defender files' unless you are certain.\n\n" + msg)
-        for key, text in (("clipchamp", "belong to your Clipchamp videos and projects. Deleting them can break those "
-                                        "projects; it is better to delete projects inside Clipchamp"),
-                          ("leftapps", "belong to apps that seem to be removed. That is a guess, and some may hold "
-                                       "saved games"),
-                          ("edgedata", "belong to Microsoft Edge. You may be signed out of websites or lose extension "
-                                       "settings"),
-                          ("keepinst", "are installers of programs you still have. You may need them to repair or "
-                                       "uninstall those programs")):
-            n = sum(1 for r in recs if r.cat == key)
-            if n:
-                msg = f"CAREFUL: {n:,} of the ticked files {text}.\n\n" + msg
         still_open = running_programs()
         if still_open:
             msg += ("\n\nStill open: " + ", ".join(still_open) + ". Close them first, or their "
@@ -2339,19 +2616,21 @@ class App:
         if not messagebox.askyesno(APP_NAME, msg, icon="warning"):
             log.info("delete of %d files cancelled at confirmation", len(recs))
             return
-        self._busy(True)
+        self._busy(True, "clean")
+        self.headline_var.set("Cleaning...")
+        self.subline_var.set("Deleting the ticked files for good." if permanent else "Moving the ticked files to the Recycle Bin.")
         self.status_var.set("Deleting...")
         threading.Thread(target=self._delete_worker, args=(recs, permanent), daemon=True).start()
 
     def _recheck_duplicates(self, recs, going):
         """{path: why it must stay}: compares every ticked duplicate with the copy that stays, just before deleting."""
-        pairs = [(r.path, r.note) for r in recs if r.cat == "dupes"]
+        pairs = [(r.path, r.note) for r in recs if r.note]           # also duplicates inside games
         if not pairs:
             return {}
         self.q.put(("phase", "Comparing duplicates once more before deleting..."))
         bad = speed.check_duplicates(pairs, going, speed.threads_for(pairs[0][0]))
         for p, why in bad.items():
-            log.warning("KEPT      [dupes] %s: %s", p, why)
+            log.warning("KEPT      [duplicate] %s: %s", p, why)
         return bad
 
     def _delete_worker(self, recs, permanent):
@@ -2503,6 +2782,100 @@ def setup_logging():
     log.info("administrator: %s   recycle bin support: %s", is_admin(), HAVE_TRASH)
 
 
+def setup_window(root):
+    """The window of the installer download: installs the app, or updates the installed one."""
+    style, scale = ttk.Style(), max(1.0, root.winfo_fpixels("1i") / 96)
+    sc = lambda n: round(n * scale)
+    heavy = "Segoe UI Semibold"
+    try:
+        heavy = theme.set_fonts()[1]
+        theme.use(style, scale)
+        root.configure(background=theme.BACK)
+    except Exception:                          # looks are never a reason not to install
+        log.exception("cannot use the Windows 11 look")
+        style.theme_use("vista")
+    have, exe = setup_app.installed()
+    mine, theirs = setup_app.number(APP_VERSION), setup_app.number(have or "0")
+    if not have:
+        head, do = f"Install {APP_NAME} {APP_VERSION}", "Install"
+        text = ("It appears in the Start menu and in Windows Settings under Installed apps, where you can also uninstall it. "
+                "Only for your Windows account; no administrator rights are needed.")
+    elif mine > theirs:
+        head, do, text = f"Update {APP_NAME}", "Update", f"You have version {have}. This is {APP_VERSION}. Your settings stay as they are."
+    elif mine == theirs:
+        head, do, text = f"{APP_NAME} {have} is already installed", "Install again", "Installing it again repairs the program. Your settings stay."
+    else:
+        head, do, text = "You have a newer version", "Open it", f"Version {have} is installed. This installer has {APP_VERSION}, so nothing needs to be done."
+    root.title(APP_NAME + " Setup")
+    root.resizable(False, False)
+    body = ttk.Frame(root, padding=sc(24))
+    body.pack(fill="both", expand=True)
+    top = ttk.Frame(body)
+    top.pack(fill="x")
+    if icons.app_icon(sc(48)):
+        ttk.Label(top, image=icons.app_icon(sc(48))).pack(side="left", padx=(0, sc(14)))
+    ttk.Label(top, text=head, font=(heavy, 15)).pack(side="left")
+    ttk.Label(body, text=text, wraplength=sc(440), justify="left").pack(anchor="w", pady=(sc(16), sc(12)))
+    on_desktop = tk.BooleanVar(value=False)
+    if not have:
+        ttk.Checkbutton(body, text="Also put a shortcut on the desktop", variable=on_desktop).pack(anchor="w")
+    foot = ttk.Frame(body)
+    foot.pack(fill="x", pady=(sc(20), 0))
+
+    def go():
+        root.configure(cursor="watch")
+        ok.configure(state="disabled")
+        root.update()
+        try:
+            setup_app.start(exe if mine < theirs else setup_app.install(sys.executable, APP_VERSION, on_desktop.get()))
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.exception("cannot install")
+            root.configure(cursor="")
+            ok.configure(state="normal")
+            messagebox.showerror(APP_NAME, f"Installing did not work: {exc}")
+            return
+        root.destroy()
+    ttk.Button(foot, text="Cancel", command=root.destroy).pack(side="right")
+    ok = icons.ActionButton(foot, do, go, "go" if mine < theirs else "tick", sc(16))
+    ok.pack(side="right", padx=sc(8))
+    ok.focus_set()
+    root.bind("<Return>", lambda e: go())
+    root.bind("<Escape>", lambda e: root.destroy())
+    root.update_idletasks()
+    w, h = root.winfo_reqwidth(), root.winfo_reqheight()
+    root.geometry(f"+{(root.winfo_screenwidth() - w) // 2}+{(root.winfo_screenheight() - h) // 3}")
+
+
+def uninstall_window():
+    """Opened by Windows Settings > Installed apps > Uninstall."""
+    if setup_app.is_running():
+        messagebox.showinfo(APP_NAME, f"Close {APP_NAME} first, then uninstall it again.")
+        return
+    if not messagebox.askyesno(APP_NAME, f"Remove {APP_NAME} from this PC?\n\nThis removes the program and its shortcuts. "
+                                         "Your own files are not touched."):
+        return
+    data = messagebox.askyesno(APP_NAME, "Also remove the app's settings, log and memory of duplicate checks?\n\n"
+                                         "Press No if you may install it again.", default="no")
+    log.info("uninstalling, also settings and log: %s", data)
+    try:
+        setup_app.uninstall(data)
+    except OSError as exc:
+        log.exception("cannot uninstall")
+        messagebox.showerror(APP_NAME, f"Not everything could be removed: {exc}")
+        return
+    messagebox.showinfo(APP_NAME, f"{APP_NAME} has been removed.")
+    setup_app.delete_self()
+
+
+def install_update():
+    """Started by the app itself after downloading a new version."""
+    try:
+        setup_app.start(setup_app.install(sys.executable, APP_VERSION))
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.exception("cannot update")
+        messagebox.showerror(APP_NAME, f"The update did not work: {exc}\n\nDownload it yourself from\n{setup_app.PAGE}/releases")
+
+
 def main():
     setup_logging()
     if FROZEN and IS_WIN:                    # programs started from here must not load DLLs from our folder
@@ -2525,8 +2898,20 @@ def main():
         messagebox.showerror(APP_NAME, f"Something went wrong: {exc}\n\nDetails are in the log:\n{LOG_FILE}")
     root.report_callback_exception = tk_error
 
+    if FROZEN and IS_WIN and ("--uninstall" in sys.argv or "--install" in sys.argv):
+        root.withdraw()
+        uninstall_window() if "--uninstall" in sys.argv else install_update()
+        root.destroy()
+        return
+    if FROZEN and IS_WIN and setup_app.is_setup(sys.executable) and "--path" not in sys.argv:
+        setup_window(root)
+        root.mainloop()
+        return
+    running = setup_app.mark_running() if FROZEN and IS_WIN else None       # kept until the app closes
     log.info("drives found: %s", ", ".join(list_drives()))
     app = App(root)
+    if FROZEN and IS_WIN and setup_app.same(setup_app.installed()[1], sys.executable):
+        setup_app.tidy()                       # what the last update left behind
     if "--path" in sys.argv[1:-1]:           # restarted as administrator: go on where the user was
         app.path_var.set(sys.argv[sys.argv.index("--path") + 1])
         app._update_space()

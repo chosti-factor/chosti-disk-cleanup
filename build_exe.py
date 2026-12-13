@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes dist\\Chosti-Disk-Cleanup.exe: one file that runs on Windows without Python.
+"""Makes dist\\Chosti-Disk-Cleanup.exe, one file that runs on Windows without Python, and the installer next to it.
 
 Run on Windows:   python build_exe.py
 Needs two extra packages, only for building:   pip install pyinstaller pillow
@@ -8,6 +8,7 @@ import glob
 import hashlib
 import os
 import re
+import shutil
 import sys
 
 import PyInstaller.__main__
@@ -72,6 +73,7 @@ def main():
     exe = os.path.join(DIST, NAME + ".exe")
     with open(exe, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
+    shutil.copyfile(exe, os.path.join(DIST, NAME + "-Setup.exe"))      # the same program: this name makes it the installer
     print(f"\nversion {version}: {exe}  {os.path.getsize(exe) / 1048576:.1f} MB\nSHA-256 {digest}")
 
 
