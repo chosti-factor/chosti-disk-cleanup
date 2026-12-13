@@ -45,7 +45,7 @@ IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Chosti Disk Cleanup"
-APP_VERSION = "1.12"
+APP_VERSION = "1.15"
 log = logging.getLogger("chosti")
 LOG_FILE = None   # set by setup_logging()
 MAX_ROWS_PER_CATEGORY = 3000   # rows shown per category (the rest are grouped)
@@ -216,6 +216,9 @@ INSTALLER_MIN = 256 * 1024      # smaller .exe/.msi files are not checked
 WINDOWS_JUNK_DIRS = [
     ("Temp", F_TEMP),
     (os.path.join("SoftwareDistribution", "Download"), F_WINUPDATE),
+    # updates Windows downloaded and keeps to share with other PCs
+    (os.path.join("ServiceProfiles", "NetworkService", "AppData", "Local", "Microsoft", "Windows",
+                  "DeliveryOptimization", "Cache"), F_WINUPDATE),
     ("Logs", F_LOGS),
     ("Minidump", F_DUMPS),
     ("LiveKernelReports", F_DUMPS),
@@ -253,6 +256,11 @@ def dir_flags(name_lower, flags):
 ONEDRIVE_TEXT = ("OneDrive files  [For information]: these are never offered for deletion, because deleting one here also "
                  "deletes it from the cloud and from your other devices. To get the space back safely, right-click the "
                  "folder in Explorer and choose 'Free up space': the files stay in the cloud. Double-click to open it.")
+
+
+UNUSED_TEXT = ("Space with no partition  [For information]: part of this SSD or disk that belongs to no drive letter, so it is "
+               "not part of the used or free space above. On an SSD it is often set aside on purpose (\"over-provisioning\", for "
+               "example by Samsung Magician) to keep it fast and make it last. There is nothing to delete.")
 
 
 def onedrive_usage(cancel):
@@ -608,6 +616,8 @@ class Scanner:
             here = os.path.normcase(self.root).rstrip("\\") + "\\"
             self.q.put(("onedrive", [o for o in onedrive_usage(self.cancel)
                                      if (os.path.normcase(o[0]) + "\\").startswith(here)]))
+            whole = re.fullmatch(r"[a-z]:\\", here)
+            self.q.put(("unused", [r for r in space_report.outside_drive(here[:2]) if r.unused] if whole else []))
         self.q.put(("done", results, n_files, n_bytes, n_errors))
 
     # -- duplicate detection: size -> partial hash -> full hash ------------
@@ -1102,6 +1112,18 @@ def is_admin():
     return os.geteuid() == 0
 
 
+def start_as_admin(path, explain=False):
+    """Starts a second copy with administrator rights (Windows asks first). True if it started.
+    explain: it goes straight to "Where Is My Space?" and explains that drive."""
+    script = [] if getattr(sys, "frozen", False) else [os.path.abspath(__file__)]
+    params = subprocess.list2cmdline(script + ["--path", path] + (["--explain"] if explain else []))
+    shell = ctypes.WinDLL("shell32")
+    shell.ShellExecuteW.restype = ctypes.c_void_p
+    code = shell.ShellExecuteW(None, "runas", sys.executable, params, os.path.dirname(os.path.abspath(__file__)), 1) or 0
+    log.info("restart as administrator: %s", "started" if code > 32 else f"not started (code {code})")
+    return code > 32
+
+
 def bin_shortage(recs):
     """'' if the files fit in the Recycle Bin, else a line per drive saying how much does not."""
     need = defaultdict(int)
@@ -1121,7 +1143,7 @@ def bin_shortage(recs):
 
 
 class Deleter:
-    """Deleting for the other tabs, with the same safety checks as 'Files to clean'."""
+    """Deleting for the other tabs, with the same safety checks as 'Clean Up Files'."""
 
     @staticmethod
     def fits_bin(files):
@@ -1166,12 +1188,19 @@ class Deleter:
 BOX_OFF, BOX_ON, BOX_PART = "☐", "☑", "▣"
 
 
+# (icon, label) of the main functions, in the order of their buttons and pages
+FUNCTIONS = [("clean", "Clean Up Files"), ("chart", "Where Is My Space?"), ("apps", "List Apps & Games"),
+             ("folders", "List All Folders by Size")]
+ZOOM_MIN, ZOOM_MAX = 80, 200      # percent
+
+
 class App:
     def __init__(self, root):
         self.root = root
         root.title(APP_NAME + ("" if is_admin() else "  (not administrator - some folders are skipped)"))
         # sizes below are for a 100% display; sc() scales them (e.g. x2.25 at 225%)
-        self.scale = max(1.0, root.winfo_fpixels("1i") / 96) if IS_WIN else 1.0
+        self.screen_scale = self.scale = max(1.0, root.winfo_fpixels("1i") / 96) if IS_WIN else 1.0
+        self.iconed = []         # [(button, icon name, colour, has text)], redrawn when the size changes
 
         self.q = queue.Queue()
         self.cancel = threading.Event()
@@ -1183,11 +1212,18 @@ class App:
         self.sort_reverse = True
 
         self.settings = load_settings()
+        self.explain_asked = False           # the pop-up before "Explain this drive" was answered
+        self.unused = []         # rows for space on the same disk with no partition, only shown
         self.onedrive = []       # [(folder, size, files)] kept on this PC, only shown
         self._build_styles()
         self._build_ui()
+        self._draw_function_icons()
         self.refresh_drives()
+        self.zoom = 100
         self._size_window()
+        saved = self.settings.get("zoom")
+        if isinstance(saved, int) and saved != 100:
+            self.set_zoom(saved, save=False)
         self.root.after(100, self._poll)
 
     # ---- layout --------------------------------------------------------
@@ -1195,19 +1231,30 @@ class App:
         return round(n * self.scale)
 
     def icon(self, button, name, color=icons.BLUE, text=True):
+        self.iconed.append((button, name, color, text))
         return icons.put(button, name, self.sc(15), color, text)
 
-    def tab_icon(self, name):
-        img = icons.get(name, self.sc(15), gap=self.sc(5))
-        return {"image": img, "compound": "left"} if img else {}
+    def _on_function(self, _event=None):
+        """A function was chosen: light up its button and show the drive row only where it matters."""
+        page = self.tabs.select()
+        self.function.set(self.tabs.index(page))
+        if IS_WIN and page == str(self.apps_tab):        # apps are listed for all drives at once
+            self.drive_row.pack_forget()
+        elif not self.drive_row.winfo_manager():
+            self.drive_row.pack(fill="x", padx=6, pady=4, before=self.tabs)
+
+    def _draw_function_icons(self):
+        for btn, name in self.function_btns:
+            img = icons.get(name, self.sc(22), gap=self.sc(8))
+            btn.configure(image=img, compound="left", padx=self.sc(8), pady=self.sc(7))
 
     def _size_window(self):
         """Open big enough that every button shows, but never bigger than the screen."""
         root = self.root
         root.update_idletasks()
-        max_w = root.winfo_screenwidth() - self.sc(20)
-        max_h = root.winfo_screenheight() - self.sc(90)      # title bar + taskbar
-        min_w, min_h = min(root.winfo_reqwidth(), max_w), min(root.winfo_reqheight(), max_h)
+        max_w, max_h = self._room()
+        min_w, min_h = self._needed()
+        min_w, min_h = min(min_w, max_w), min(min_h, max_h)
         w = min(max(self.sc(1200), min_w), max_w)
         h = min(max(self.sc(760), min_h), max_h)
         root.minsize(min_w, min_h)
@@ -1216,22 +1263,183 @@ class App:
         y = max(0, (max_h - h) // 2)
         root.geometry(f"{w}x{h}+{x}+{y}")
 
+    def _room(self):
+        """Biggest window that fits on the screen, without title bar and taskbar."""
+        k = self.screen_scale
+        return self.root.winfo_screenwidth() - round(20 * k), self.root.winfo_screenheight() - round(90 * k)
+
+    def _needed(self):
+        """Smallest window in which every button shows (the lists can shrink)."""
+        self.root.update_idletasks()
+        parts = [w for w in self.root.winfo_children() if w.winfo_manager() == "pack" and w is not self.tabs]
+        parts += [w for w in self.clean_page.winfo_children() if w is not self.list_frame]
+        if self.drive_row not in parts:
+            parts.append(self.drive_row)
+        return (max(w.winfo_reqwidth() for w in parts) + 12,
+                sum(w.winfo_reqheight() + 8 for w in parts) + self.sc(180))
+
+    def set_zoom(self, percent, save=True):
+        """Makes all text, buttons and icons bigger or smaller. Stops at what fits on the screen."""
+        want = percent = max(ZOOM_MIN, min(ZOOM_MAX, round(percent / 10) * 10))
+        self._apply_zoom(percent)
+        max_w, max_h = self._room()
+        while percent > 100:
+            w, h = self._needed()
+            if w <= max_w and h <= max_h:
+                break
+            percent -= 10
+            self._apply_zoom(percent)
+        self.zoom_var.set(percent)
+        self.zoom_text.set(f"{percent}%")
+        w, h = self._needed()
+        w, h = min(w, max_w), min(h, max_h)
+        self.root.minsize(w, h)
+        if self.root.state() == "normal":          # growing must not push it off the screen
+            self.root.update_idletasks()
+            w, h = max(w, self.root.winfo_width()), max(h, self.root.winfo_height())
+            x, y = self.root.winfo_x(), self.root.winfo_y()
+            if 0 <= x < self.root.winfo_screenwidth():       # leave it alone on a second screen
+                self.root.geometry(f"{w}x{h}+{max(0, min(x, max_w - w))}+{max(0, min(y, max_h - h))}")
+        if percent < want:
+            self.status_var.set(f"{percent}% is the biggest size that fits on this screen.")
+        if save and self.settings.get("zoom", 100) != percent:
+            self.settings["zoom"] = percent
+            save_settings(self.settings)
+
+    def _apply_zoom(self, percent):
+        old, self.zoom = self.scale, percent
+        self.scale = self.screen_scale * percent / 100
+        for font, size in self.font_sizes:
+            font.configure(size=round(size * percent / 100) or size)
+        self._set_style_sizes()
+        self.iconed = [i for i in self.iconed if i[0].winfo_exists()]
+        for button, name, color, text in self.iconed:
+            icons.put(button, name, self.sc(15), color, text)
+        self._draw_function_icons()
+        trees = [self.tree] + [t.tree for t in (getattr(self, n, None) for n in ("apps_tab", "report_tab", "space_tab")) if t]
+        for tree in trees:
+            for col in ("#0",) + tuple(tree["columns"]):
+                tree.column(col, width=round(tree.column(col, "width") * self.scale / old))
+        for iid in self.tree.get_children():
+            if iid.startswith("cat:"):
+                self.tree.item(iid, image=self.row_icon(iid[4:], RISK_COLORS[CAT_INFO[iid[4:]][2]]))
+            else:
+                self.tree.item(iid, image=self.row_icon("info", icons.BLUE))
+        self.desc_label.configure(wraplength=self.sc(1150))
+
+    def _set_style_sizes(self):
+        style = ttk.Style()
+        style.configure("Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + self.sc(3))
+        more = self.scale / self.screen_scale - 1           # 0 at 100%: buttons grow a bit more than their text
+        extra = max(0, round(8 * self.screen_scale * more))
+        style.configure("TButton", padding=(1 + extra, 1 + extra // 2))
+        style.configure("Big.TButton", padding=(12 + extra, 4 + extra // 2))
+        style.configure("Left.TButton", padding=(self.sc(8), 1 + extra // 2), anchor="w")
+
+    def _dialog(self, win):
+        """(body, foot) for a pop-up: body scrolls when it is too tall for the screen, foot always shows."""
+        win.withdraw()
+        win.transient(self.root)
+        win.resizable(False, False)
+        foot = ttk.Frame(win, padding=(self.sc(14), self.sc(8), self.sc(14), self.sc(12)))
+        foot.pack(side="bottom", fill="x")
+        area = ttk.Frame(win)
+        area.pack(side="top", fill="both", expand=True)
+        canvas = tk.Canvas(area, highlightthickness=0, borderwidth=0,
+                           background=ttk.Style().lookup("TFrame", "background") or win.cget("background"))
+        bar = ttk.Scrollbar(area, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        body = ttk.Frame(canvas, padding=(self.sc(14), self.sc(8), self.sc(14), 0))
+        canvas.create_window(0, 0, window=body, anchor="nw")
+        win.scrolls = False
+
+        def fit(_event=None):
+            w, h = body.winfo_reqwidth(), body.winfo_reqheight()
+            room = self._room()[1] - foot.winfo_reqheight()
+            win.scrolls = h > room
+            canvas.configure(width=max(w, foot.winfo_reqwidth()), height=min(h, room), scrollregion=(0, 0, w, h))
+            if win.scrolls:
+                bar.pack(side="right", fill="y", before=canvas)
+            else:
+                bar.pack_forget()
+                canvas.yview_moveto(0)
+
+        def scroll(units):
+            if win.scrolls:
+                canvas.yview_scroll(units, "units")
+        canvas.configure(yscrollincrement=self.sc(20))
+        body.bind("<Configure>", fit)
+        win.bind("<MouseWheel>", lambda e: scroll(-3 if e.delta > 0 else 3))
+        win.bind("<Prior>", lambda e: scroll(-12))
+        win.bind("<Next>", lambda e: scroll(12))
+        win.canvas, win.fit = canvas, fit
+        return body, foot
+
+    def _show_dialog(self, win, focus):
+        """Centres the pop-up on the main window, keeps it on the screen, and waits until it is closed."""
+        win.update_idletasks()
+        win.fit()
+        win.update_idletasks()
+        max_w, max_h = self._room()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 3
+        win.geometry(f"+{max(0, min(x, max_w - w))}+{max(0, min(y, max_h - h))}")
+        win.deiconify()
+        win.grab_set()
+        focus.focus_set()
+        self.root.wait_window(win)
+
+    def restart_as_admin(self, explain=False):
+        """True if a copy with administrator rights is starting; this one then closes."""
+        if self.worker is not None and self.worker.is_alive():
+            messagebox.showinfo(APP_NAME, "Wait until the current scan or clean-up is done, or press Stop first.")
+            return False
+        if not start_as_admin(self.path_var.get(), explain):
+            messagebox.showinfo(APP_NAME, "Not restarted: Windows did not give administrator rights. "
+                                          "You can go on without them.")
+            return False
+        self.root.after(50, self.root.destroy)
+        return True
+
     def _build_styles(self):
         style = ttk.Style()
         if IS_WIN and "vista" in style.theme_names():
             style.theme_use("vista")
         f = tkfont.nametofont("TkDefaultFont")
-        style.configure("Treeview", rowheight=f.metrics("linespace") + 6)
         self.bold = f.copy()
         self.bold.configure(weight="bold")
+        self.title = f.copy()
+        self.title.configure(size=14, weight="bold")
         self.huge = f.copy()
-        self.huge.configure(size=22, weight="bold")
-        style.configure("Big.TButton", padding=(12, 4))
+        self.huge.configure(size=18, weight="bold")
+        self.font_sizes = [(font, font.cget("size")) for font in
+                           [tkfont.nametofont(n) for n in tkfont.names() if n.startswith("Tk") and n != "TkIconFont"]
+                           + [self.bold, self.title, self.huge]]
+        self._set_style_sizes()
 
     def _build_ui(self):
         pad = dict(padx=6, pady=4)
 
-        top = ttk.Frame(self.root)
+        # 1. what do you want to do?
+        ttk.Label(self.root, text="What do you want to do?", font=self.title).pack(pady=(10, 4))
+        chooser = ttk.Frame(self.root)
+        chooser.pack(fill="x", **pad)
+        self.function = tk.IntVar(value=0)
+        self.function_btns = []
+        for i, (name, label) in enumerate(FUNCTIONS if IS_WIN else (FUNCTIONS[0], FUNCTIONS[3])):
+            btn = tk.Radiobutton(chooser, text=label, variable=self.function, value=i, indicatoron=False,
+                                 command=lambda: self.tabs.select(self.function.get()), font=self.bold,
+                                 relief="flat", offrelief="flat", borderwidth=0, background="#ffffff",
+                                 selectcolor="#cce4f7", activebackground="#e5f1fb", cursor="hand2",
+                                 highlightthickness=1, highlightbackground="#c8c8c8", highlightcolor=icons.BLUE)
+            btn.grid(row=0, column=i, sticky="nsew", padx=4)
+            chooser.columnconfigure(i, weight=1, uniform="function")
+            self.function_btns.append((btn, name))
+
+        # 2. where?
+        top = self.drive_row = ttk.Frame(self.root)
         top.pack(fill="x", **pad)
         ttk.Label(top, text="Drive or folder:").pack(side="left")
         self.path_var = tk.StringVar()
@@ -1242,10 +1450,6 @@ class App:
         self.icon(ttk.Button(top, text="Browse...", command=self.browse), "browse").pack(side="left")
         self.icon(ttk.Button(top, text="↻", width=3, command=self.refresh_drives), "refresh",
                   text=False).pack(side="left", padx=2)
-        self.scan_btn = self.icon(ttk.Button(top, text="Scan", style="Big.TButton", command=self.start_scan), "scan")
-        self.scan_btn.pack(side="left", padx=(12, 2))
-        self.cancel_btn = self.icon(ttk.Button(top, text="Stop", command=self.stop, state="disabled"), "stop", "#c42b1c")
-        self.cancel_btn.pack(side="left")
         self.space_var = tk.StringVar()
         ttk.Label(top, textvariable=self.space_var).pack(side="left", padx=12)
         self.bin_var = tk.StringVar()
@@ -1254,15 +1458,24 @@ class App:
             self.bin_btn.pack(side="right")
             ttk.Label(top, textvariable=self.bin_var).pack(side="right", padx=6)
 
-        banner = ttk.Frame(self.root)
-        banner.pack(fill="x", padx=6, pady=(10, 2))
-        self.headline_var = tk.StringVar(value="Choose a drive and press Scan")
-        self.subline_var = tk.StringVar(value="")
-        ttk.Label(banner, textvariable=self.headline_var, font=self.huge).pack()
-        ttk.Label(banner, textvariable=self.subline_var).pack()
+        # 3. one page per function; the buttons above choose the page
+        ttk.Style().layout("Pages.TNotebook.Tab", [])
+        self.tabs = ttk.Notebook(self.root, style="Pages.TNotebook")
+        self.tabs.pack(fill="both", expand=True, **pad)
+        page = self.clean_page = ttk.Frame(self.tabs)
+        self.tabs.add(page)
+        if IS_WIN:
+            self.apps_tab = space_view.AppsTab(self.tabs, self, human, reveal_in_file_manager)
+            self.report_tab = space_report.ReportTab(self.tabs, self, human, reveal_in_file_manager, is_admin,
+                                                     Deleter)
+            self.tabs.add(self.report_tab)
+            self.tabs.add(self.apps_tab)
+        self.space_tab = space_view.SpaceTab(self.tabs, self, human, reveal_in_file_manager)
+        self.tabs.add(self.space_tab)
+        self.tabs.bind("<<NotebookTabChanged>>", self._on_function)
 
-        opts = ttk.LabelFrame(self.root, text="What to look for")
-        opts.pack(fill="x", **pad)
+        opts = ttk.LabelFrame(page, text="What to look for")
+        opts.pack(fill="x", pady=4)
         self.large_mb = tk.IntVar(value=500)
         self.old_days = tk.IntVar(value=730)
         self.old_min_mb = tk.IntVar(value=50)
@@ -1284,19 +1497,21 @@ class App:
         spin(opts, self.dupe_min_mb, 0, 1_000_000, 1).grid(row=0, column=9, padx=2)
         ttk.Label(opts, text="MB  (slower)").grid(row=0, column=10, sticky="w")
 
-        # tree
-        self.tabs = ttk.Notebook(self.root)
-        self.tabs.pack(fill="both", expand=True, **pad)
-        mid = ttk.Frame(self.tabs, padding=self.sc(4))
-        self.tabs.add(mid, text="Files to clean", **self.tab_icon("clean"))
-        if IS_WIN:
-            self.apps_tab = space_view.AppsTab(self.tabs, self, human, reveal_in_file_manager)
-            self.tabs.add(self.apps_tab, text="Apps & games", **self.tab_icon("apps"))
-            self.report_tab = space_report.ReportTab(self.tabs, self, human, reveal_in_file_manager, is_admin,
-                                                     Deleter)
-            self.tabs.add(self.report_tab, text="Where is my space?", **self.tab_icon("chart"))
-        self.space_tab = space_view.SpaceTab(self.tabs, self, human, reveal_in_file_manager)
-        self.tabs.add(self.space_tab, text="All folders by size", **self.tab_icon("folders"))
+        opts.columnconfigure(11, weight=1)
+        self.scan_btn = self.icon(ttk.Button(opts, text="Scan", style="Big.TButton", command=self.start_scan), "scan")
+        self.scan_btn.grid(row=0, column=12, padx=(12, 2), pady=4)
+        self.cancel_btn = self.icon(ttk.Button(opts, text="Stop", command=self.stop, state="disabled"), "stop", "#c42b1c")
+        self.cancel_btn.grid(row=0, column=13, padx=(0, 6))
+
+        # results
+        banner = ttk.Frame(page)
+        banner.pack(fill="x", pady=(2, 2))
+        self.headline_var = tk.StringVar(value="Press Scan to see what you can clean")
+        self.subline_var = tk.StringVar(value="Scanning only makes a list. Nothing is deleted until you tick files and confirm.")
+        ttk.Label(banner, textvariable=self.headline_var, font=self.huge).pack()
+        ttk.Label(banner, textvariable=self.subline_var).pack()
+        mid = self.list_frame = ttk.Frame(page)
+        mid.pack(fill="both", expand=True)
         cols = ("count", "size", "modified", "folder", "note")
         self.tree = ttk.Treeview(mid, columns=cols, selectmode="extended")
         self.tree.heading("#0", text="Name", command=lambda: self.sort_by("name"))
@@ -1346,18 +1561,14 @@ class App:
         self.desc_var = tk.StringVar(value="Pick a drive and press Scan. Tick files (click the box or press "
                                            "Space) then press 'Clean ticked files'. "
                                            "Double-click a file to show it in Explorer, right-click for more.")
-        ttk.Label(self.root, textvariable=self.desc_var, wraplength=self.sc(1150), justify="left").pack(fill="x", **pad)
+        self.desc_label = ttk.Label(page, textvariable=self.desc_var, wraplength=self.sc(1150), justify="left")
+        self.desc_label.pack(fill="x", pady=4)
 
-        bottom = ttk.Frame(self.root)
-        bottom.pack(fill="x", **pad)
+        bottom = ttk.Frame(page)
+        bottom.pack(fill="x", pady=4)
         self.icon(ttk.Button(bottom, text="Tick all 'Safe' categories", command=self.tick_safe),
                   "tick", "#1a7f37").pack(side="left")
         self.icon(ttk.Button(bottom, text="Untick all", command=self.untick_all), "untick").pack(side="left", padx=4)
-        self.icon(ttk.Button(bottom, text="Open log", command=self.open_log), "log").pack(side="left", padx=(12, 0))
-        self.icon(ttk.Button(bottom, text="Tips", command=self.show_tips), "tips").pack(side="left", padx=(4, 0))
-        self.detailed_log = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bottom, text="Detailed log", variable=self.detailed_log,
-                        command=self._set_log_level).pack(side="left", padx=4)
         self.sel_var = tk.StringVar(value="Nothing ticked")
         ttk.Label(bottom, textvariable=self.sel_var, font=self.bold).pack(side="left", padx=12)
 
@@ -1376,7 +1587,27 @@ class App:
         self.status_var = tk.StringVar(value="Ready")
         status = ttk.Frame(self.root, relief="sunken")
         status.pack(fill="x", side="bottom")
-        ttk.Label(status, textvariable=self.status_var).pack(side="left", padx=6)
+        self.zoom_var = tk.DoubleVar(value=100)
+        self.zoom_text = tk.StringVar(value="100%")
+        ttk.Label(status, textvariable=self.zoom_text, width=5, anchor="e").pack(side="right", padx=(0, 6))
+        slider = ttk.Scale(status, from_=ZOOM_MIN, to=ZOOM_MAX, variable=self.zoom_var, length=self.sc(130),
+                           command=lambda v: self.zoom_text.set(f"{round(float(v) / 10) * 10}%"))
+        slider.pack(side="right", pady=2)
+        ttk.Label(status, text="Text and button size:").pack(side="right", padx=(12, 4))
+        slider.bind("<ButtonRelease-1>", lambda e: self.root.after_idle(lambda: self.set_zoom(self.zoom_var.get())))
+        for key in ("<KeyRelease-Left>", "<KeyRelease-Right>"):
+            slider.bind(key, lambda e: self.set_zoom(self.zoom + (10 if e.keysym == "Right" else -10)))
+        for key, step in (("<Control-plus>", 10), ("<Control-equal>", 10), ("<Control-KP_Add>", 10),
+                          ("<Control-minus>", -10), ("<Control-KP_Subtract>", -10)):
+            self.root.bind(key, lambda e, s=step: self.set_zoom(self.zoom + s))
+        self.root.bind("<Control-0>", lambda e: self.set_zoom(100))
+        self.detailed_log = tk.BooleanVar(value=True)
+        ttk.Checkbutton(status, text="Detailed log", variable=self.detailed_log,
+                        command=self._set_log_level).pack(side="right", padx=4)
+        self.icon(ttk.Button(status, text="Open log", command=self.open_log), "log").pack(side="right", padx=2, pady=2)
+        self.icon(ttk.Button(status, text="Tips", command=self.show_tips), "tips").pack(side="right", padx=2, pady=2)
+        # packed last, so a long message is cut off instead of pushing the slider away
+        ttk.Label(status, textvariable=self.status_var, width=10).pack(side="left", padx=6, fill="x", expand=True)
 
     # ---- drive selection ----------------------------------------------
     def refresh_drives(self):
@@ -1481,19 +1712,15 @@ class App:
     def show_welcome(self):
         """First window: says what the app does and lets the user pick where to start."""
         win = tk.Toplevel(self.root)
-        win.withdraw()
         win.title("Welcome")
-        win.transient(self.root)
-        win.resizable(False, False)
-        body = ttk.Frame(win, padding=self.sc(18))
-        body.pack(fill="both", expand=True)
+        body, foot = self._dialog(win)
         head = ttk.Frame(body)
         head.pack(fill="x", pady=(0, self.sc(10)))
         logo = icons.app_icon(self.sc(48))
         if logo:
             ttk.Label(head, image=logo).pack(side="left", padx=(0, self.sc(12)))
         title = tkfont.nametofont("TkDefaultFont").copy()
-        title.configure(size=16, weight="bold")
+        title.configure(size=round(16 * self.zoom / 100), weight="bold")
         win.title_font = title                   # Tk forgets fonts nobody holds on to
         words = ttk.Frame(head)
         words.pack(side="left", fill="x")
@@ -1520,36 +1747,64 @@ class App:
         for name, label, text, tab in choices:
             row = ttk.Frame(body)
             row.pack(fill="x", pady=self.sc(4))
-            b = ttk.Button(row, text="  " + label, width=26, command=lambda t=tab: done(t))
+            b = ttk.Button(row, text=label, width=26, style="Left.TButton", command=lambda t=tab: done(t))
             icons.put(b, name, self.sc(20)).pack(side="left", ipady=self.sc(4))
             ttk.Label(row, text=text, wraplength=self.sc(330), justify="left").pack(side="left", padx=self.sc(12))
             first = first or b
         ttk.Label(body, text="Nothing is ever deleted until you tick it and confirm.", font=self.bold,
                   foreground="#1a7f37").pack(anchor="w", pady=(self.sc(12), 0))
-        row = ttk.Frame(body)
-        row.pack(fill="x", pady=(self.sc(12), 0))
+        row = ttk.Frame(foot)
+        row.pack(fill="x")
         ttk.Checkbutton(row, text="Don't show this when the app starts", variable=hide).pack(side="left")
         ttk.Button(row, text="Close", command=done).pack(side="right")
         win.bind("<Escape>", lambda e: done())
         win.protocol("WM_DELETE_WINDOW", done)
-        win.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 3
-        win.geometry(f"+{max(0, x)}+{max(0, y)}")
-        win.deiconify()
-        win.grab_set()
-        first.focus_set()
-        self.root.wait_window(win)
+        self._show_dialog(win, first)
+
+    def before_explain(self):
+        """Pop-up before "Explain this drive" when not administrator. True = go on without those rights.
+        Shown once each time the app runs."""
+        if not IS_WIN or is_admin() or self.explain_asked:
+            return True
+        win = tk.Toplevel(self.root)
+        win.title("Before you explain a drive")
+        body, foot = self._dialog(win)
+        for title, text in (
+                ("You are not running as administrator",
+                 "Windows hides some of its own folders from normal users: crash dumps, data of Windows services, "
+                 "restore points. On the Windows drive that can be many GB. It will show up as 'Not readable' "
+                 "instead of being explained."),
+                ("What happens if you restart",
+                 "Windows asks for permission, then the app opens again on this page and explains the same drive "
+                 "by itself."),
+                ("This only looks",
+                 "Explaining a drive never deletes anything. It usually takes less than a minute.")):
+            ttk.Label(body, text=title, font=self.bold).pack(anchor="w", pady=(self.sc(8), 0))
+            ttk.Label(body, text=text, wraplength=self.sc(520), justify="left").pack(anchor="w")
+        result = []
+
+        def go_on():
+            self.explain_asked = True
+            result.append(True)
+            win.destroy()
+
+        def admin():
+            if self.restart_as_admin(explain=True):
+                win.destroy()
+        first = icons.put(ttk.Button(foot, text="Quit and restart as administrator", command=admin), "admin", self.sc(15))
+        first.pack(side="left")
+        ttk.Button(foot, text="Cancel", command=win.destroy).pack(side="right")
+        ttk.Button(foot, text="Explain anyway", command=go_on).pack(side="right", padx=self.sc(6))
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.bind("<Return>", lambda e: win.focus_get().invoke() if hasattr(win.focus_get(), "invoke") else None)
+        self._show_dialog(win, first)
+        return bool(result)
 
     def show_tips(self, before_scan=False):
         """'Before you scan' window. Returns True if the user chose to go ahead."""
         win = tk.Toplevel(self.root)
-        win.withdraw()
         win.title("Before you scan" if before_scan else "Tips")
-        win.transient(self.root)
-        win.resizable(False, False)
-        body = ttk.Frame(win, padding=self.sc(14))
-        body.pack(fill="both", expand=True)
+        body, foot = self._dialog(win)
         wrap = self.sc(560)
 
         def section(title, text="", var=None):
@@ -1637,9 +1892,15 @@ class App:
                 "(unless you pick 'Delete permanently'), so you can restore them. The space is only "
                 "freed when you empty it.")
         if IS_WIN and not is_admin():
-            section("5. Administrator is optional",
-                    "Only needed for Windows' own leftovers. To use it, close this program, right-click "
-                    "'Chosti Disk Cleanup.bat' and choose 'Run as administrator'.")
+            section("5. Some files need an administrator",
+                    "Unless you start the app as administrator, some files are invisible to the scan or cannot be "
+                    "deleted. These are mostly Windows' own leftovers; everything else works normally.")
+
+            def admin():
+                if self.restart_as_admin():
+                    finish(False)
+            icons.put(ttk.Button(body, text="Quit and restart as administrator", command=admin), "admin",
+                      self.sc(15)).pack(anchor="w", pady=(self.sc(4), 0))
 
         hide = tk.BooleanVar(value=bool(self.settings.get("hide_tips")))
         result = []
@@ -1652,8 +1913,8 @@ class App:
                 result.append(True)
             win.destroy()
 
-        row = ttk.Frame(body)
-        row.pack(fill="x", pady=(self.sc(14), 0))
+        row = ttk.Frame(foot)
+        row.pack(fill="x")
         ttk.Checkbutton(row, text="Don't show this before each scan", variable=hide).pack(side="left")
         if before_scan:
             ttk.Button(row, text="Cancel", command=lambda: finish(False)).pack(side="right")
@@ -1668,14 +1929,7 @@ class App:
         win.protocol("WM_DELETE_WINDOW", lambda: finish(False))
 
         check()
-        win.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 3
-        win.geometry(f"+{max(0, x)}+{max(0, y)}")
-        win.deiconify()
-        win.grab_set()
-        main.focus_set()
-        self.root.wait_window(win)
+        self._show_dialog(win, main)
         return bool(result)
 
     def stop(self):
@@ -1701,6 +1955,8 @@ class App:
                     self.status_var.set(msg[1])
                 elif kind == "onedrive":
                     self.onedrive = msg[1]
+                elif kind == "unused":
+                    self.unused = msg[1]
                 elif kind == "done":
                     _, self.results, n, b, errs = msg
                     self._busy(False)
@@ -1711,7 +1967,7 @@ class App:
                     self.status_var.set(
                         f"Done in {secs:.0f}s: scanned {n:,} files ({human(b)}). "
                         f"Suggestions total {human(total)}."
-                        + (f"  {errs:,} folders/files could not be read (permissions)." if errs else ""))
+                        + (f"  {errs:,} could not be read." if errs else ""))
                 elif kind == "cancelled":
                     self._busy(False)
                     self.status_var.set("Scan stopped.")
@@ -1795,7 +2051,11 @@ class App:
         for i, (folder, size, n) in enumerate(self.onedrive):
             self.tree.insert("", "end", iid=f"info:onedrive:{i}", tags=("cat", "info"), image=self.row_icon("info", icons.BLUE),
                              text="OneDrive files on this PC",
-                             values=(f"{n:,}", human(size), "", "Not deletable here — " + folder, ""))
+                             values=(f"{n:,}", human(size), "", "Only shown, not deletable here — " + folder, ""))
+        for i, r in enumerate(self.unused):
+            self.tree.insert("", "end", iid=f"info:unused:{i}", tags=("cat", "info"), image=self.row_icon("info", icons.BLUE),
+                             text="Space with no partition",
+                             values=("", human(r.size), "", "Only shown, outside this drive — " + r.name.split("(", 1)[-1].rstrip(")"), ""))
         self._update_selection_label()
 
     def row_icon(self, name, color):
@@ -1962,6 +2222,9 @@ class App:
         key = iid.split(":")[1]
         if key == "onedrive":
             self.desc_var.set(ONEDRIVE_TEXT)
+            return
+        if key == "unused":
+            self.desc_var.set(UNUSED_TEXT)
             return
         _, label, risk, desc = CAT_INFO[key]
         text = f"{label}  [{risk}]: {desc}"
@@ -2220,7 +2483,13 @@ def main():
 
     log.info("drives found: %s", ", ".join(list_drives()))
     app = App(root)
-    if not app.settings.get("hide_welcome"):
+    if "--path" in sys.argv[1:-1]:           # restarted as administrator: go on where the user was
+        app.path_var.set(sys.argv[sys.argv.index("--path") + 1])
+        app._update_space()
+        if "--explain" in sys.argv:
+            app.tabs.select(app.report_tab)
+            root.after(300, app.report_tab.load)
+    elif not app.settings.get("hide_welcome"):
         root.after(300, app.show_welcome)
     root.mainloop()
     log.info("closed")

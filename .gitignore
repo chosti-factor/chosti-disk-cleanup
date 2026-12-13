@@ -3,4 +3,5 @@ logs/
 settings.json
 __pycache__/
 CLAUDE.md
+RESEARCH.md
 .claude/

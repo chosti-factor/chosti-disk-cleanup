@@ -16,7 +16,7 @@ BLUE, GREY = "#0067c0", "#a0a0a0"
 GLYPHS = {
     "scan": 0xE721, "stop": 0xE71A, "browse": 0xE838, "refresh": 0xE72C, "bin": 0xE74D, "tips": 0xEA80,
     "log": 0xE8A5, "tick": 0xE73A, "untick": 0xE739, "clean": 0xEA99, "apps": 0xE71D, "chart": 0xEB05,
-    "folders": 0xE8B7, "close": 0xE711, "go": 0xE72A, "info": 0xE946,
+    "folders": 0xE8B7, "close": 0xE711, "admin": 0xEA18, "size": 0xE8E9, "go": 0xE72A, "info": 0xE946,
     # categories
     "temp": 0xE823, "browser": 0xE774, "launcher": 0xE7FC, "shader": 0xE7F4, "devcache": 0xE943,
     "cache": 0xE81E, "winupdate": 0xE895, "dumps": 0xE7BA, "logs": 0xE8A5, "oldapps": 0xE7B8,

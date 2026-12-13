@@ -1,8 +1,8 @@
 """
-Chosti Disk Cleanup - the "Apps & games" and "All space used" tabs.
+Chosti Disk Cleanup - the "List Apps & Games" and "All space used" tabs.
 
 Neither tab deletes anything itself:
-  * Apps & games lists installed programs and starts THEIR OWN uninstaller.
+  * List Apps & Games lists installed programs and starts THEIR OWN uninstaller.
   * All space used only shows folder sizes.
 Used by disk_cleanup.py; not meant to be run on its own.
 """
@@ -29,6 +29,7 @@ if IS_WIN:
 log = logging.getLogger("chosti")
 
 REPARSE, CLOUD_ONLY = 0x400, 0x1000 | 0x40000 | 0x400000     # Windows file attributes
+SPARSE_OR_COMPRESSED = 0x200 | 0x800
 BIG_FILE = 50 * 1024 * 1024       # files this big get their own row in the space tab
 MAX_CHILDREN = 300                # rows shown per folder in the space tab
 SETTINGS_APPS = "ms-settings:appsfeatures"
@@ -36,6 +37,11 @@ SETTINGS_APPS = "ms-settings:appsfeatures"
 
 def is_link(st):
     return bool(getattr(st, "st_file_attributes", 0) & REPARSE)
+
+
+def is_cloud_folder(st):
+    """OneDrive marks its folder like a link, but the files in it can be on this PC."""
+    return getattr(st, "st_reparse_tag", 0) & 0xFFFF0FFF == 0x9000001A
 
 
 def is_cloud(st):
@@ -437,18 +443,19 @@ NOTES = {   # lower-case path below the drive -> explanation
     "pagefile.sys": "Extra memory for Windows. Leave it alone.",
     "swapfile.sys": "Extra memory for Store apps. Leave it alone.",
     "windows": "Windows itself. Leave it alone.",
-    "windows\\winsxs": "Windows components. Looks bigger than it is. Clean only with Windows' Disk Cleanup.",
+    "windows\\winsxs": "Windows components that nothing else uses right now. Clean only with Windows' Disk Cleanup.",
     "windows\\installer": "Needed to repair or uninstall programs. Leave it alone.",
-    "windows\\memory.dmp": "Windows crash dump. Listed under Crash dumps in Files to clean.",
-    "windows\\panther": "Windows setup logs. Listed in Files to clean.",
+    "windows\\serviceprofiles": "Data of Windows services, such as updates being downloaded.",
+    "windows\\memory.dmp": "Windows crash dump. Listed under Crash dumps in Clean Up Files.",
+    "windows\\panther": "Windows setup logs. Listed in Clean Up Files.",
     "windows\\system32": "Windows itself. Leave it alone.",
     "windows.old": "Your previous Windows. Remove it with Windows' Disk Cleanup.",
     "system volume information": "Restore points. Manage them in System Protection.",
     "$recycle.bin": "The Recycle Bin. Use the Empty button at the top.",
-    "program files": "Installed programs. Use the Apps & games tab.",
-    "program files (x86)": "Installed programs. Use the Apps & games tab.",
-    "program files\\windowsapps": "Microsoft Store apps. Use the Apps & games tab.",
-    "xboxgames": "Xbox games. Use the Apps & games tab.",
+    "program files": "Installed programs. Use List Apps & Games.",
+    "program files (x86)": "Installed programs. Use List Apps & Games.",
+    "program files\\windowsapps": "Microsoft Store apps. Use List Apps & Games.",
+    "xboxgames": "Xbox games. Use List Apps & Games.",
     "programdata\\package cache": "Needed to repair or uninstall programs. Leave it alone.",
 }
 
@@ -462,35 +469,86 @@ class Node:
         self.folders, self.big, self.denied = [], [], False
 
 
+def disk_size(path, st):
+    """Bytes a file really takes: less than its size if it is compressed or only partly filled (downloads)."""
+    if not getattr(st, "st_file_attributes", 0) & SPARSE_OR_COMPRESSED:
+        return st.st_size
+    high = ctypes.c_uint32(0)
+    get = ctypes.windll.kernel32.GetCompressedFileSizeW
+    get.restype = ctypes.c_uint32
+    low = get(ctypes.c_wchar_p("\\\\?\\" + os.path.abspath(path)), ctypes.byref(high))
+    if low == 0xFFFFFFFF and ctypes.windll.kernel32.GetLastError():
+        return st.st_size
+    return (high.value << 32) + low
+
+
+def store_folders(parent):
+    """Folders of Store apps inside 'parent' (WindowsApps). Normal users may open each one, but not list them."""
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-AppxPackage | %{ $_.InstallLocation }"],
+                           capture_output=True, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("cannot list Store app folders: %s", exc)
+        return []
+    found = {os.path.realpath(p.strip()) for p in r.stdout.decode("utf-8-sig", "replace").splitlines() if p.strip()}
+    want = os.path.normcase(parent)
+    return sorted(p for p in found if os.path.normcase(os.path.dirname(p)) == want and os.path.isdir(p))
+
+
 def measure(root, cancel, progress):
-    """Tree of folder sizes below root. Reads names and sizes only."""
+    """Tree of folder sizes below root. Reads names and sizes only.
+
+    A file with several names (hard links, mostly in Windows and Program Files) is counted once. WinSxS
+    is read last, so such files count for the place that uses them.
+    """
     top = Node(root)
-    order, stack, files = [], [top], 0
+    order, stack, files, seen = [], [top], 0, set()
+    linked = re.compile(r"^[a-z]:\\(windows|program files|program files \(x86\)|programdata\\microsoft)(\\|$)", re.I)
     while stack:
         if cancel.is_set():
             return None
         n = stack.pop()
         order.append(n)
+        check_links = os.name == "nt" and linked.match(n.path)
         try:
             with os.scandir(n.path) as it:
                 for e in it:
                     try:
                         st = e.stat(follow_symlinks=False)
                         if e.is_dir(follow_symlinks=False):
-                            if not is_link(st):
+                            if not is_link(st) or is_cloud_folder(st):      # only measured here, never deleted
                                 child = Node(e.path, n)
                                 n.folders.append(child)
-                                stack.append(child)
+                                if e.name.lower() == "winsxs":
+                                    stack.insert(0, child)
+                                else:
+                                    stack.append(child)
                         elif not is_cloud(st):
-                            n.size += st.st_size
                             n.files += 1
                             files += 1
-                            if st.st_size >= BIG_FILE:
-                                n.big.append((e.path, st.st_size))
+                            if check_links and st.st_size > 4096:
+                                try:
+                                    full = os.stat(e.path, follow_symlinks=False)
+                                except OSError:
+                                    full = None
+                                if full and full.st_nlink > 1:
+                                    if full.st_ino in seen:
+                                        continue
+                                    seen.add(full.st_ino)
+                            size = disk_size(e.path, st)
+                            n.size += size
+                            if size >= BIG_FILE:
+                                n.big.append((e.path, size))
                     except OSError:
                         continue
         except OSError:
             n.denied = True
+            if os.name == "nt" and os.path.basename(n.path).lower() == "windowsapps":
+                for path in store_folders(n.path):
+                    child = Node(path, n)
+                    n.folders.append(child)
+                    stack.append(child)
         progress(f"Measuring... {files:,} files   {n.path}")
     for n in reversed(order):          # children come after their parent in 'order'
         if n.parent:

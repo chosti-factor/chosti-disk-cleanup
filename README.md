@@ -14,13 +14,23 @@ sorted **by size** within each category, with the biggest first.
 
 ## How to use
 
-1. Pick a drive (or **Browse...** to a folder) and press **Scan**.
-2. Open a category with the arrow to see its files. Tick files by clicking the ☐ box
+The window reads from top to bottom: what you want to do, on which drive, with which settings, then the results.
+
+1. Choose **Clean Up Files** at the top. The other three buttons are explained under "The other functions".
+2. Pick a drive (or **Browse...** to a folder), change **What to look for** if you like, and press **Scan**.
+3. Open a category with the arrow to see its files. Tick files by clicking the ☐ box
    (or select rows and press **Space**). Ticking a category ticks everything in it.
    **Tick all 'Safe' categories** is the one-click option.
-3. Double-click a file to show it in Explorer. Right-click it to open it or copy its path.
-4. Press **Clean ticked files**. By default files go to the **Recycle Bin**, so you
+4. Double-click a file to show it in Explorer. Right-click it to open it or copy its path.
+5. Press **Clean ticked files**. By default files go to the **Recycle Bin**, so you
    can still restore them. Empty the Recycle Bin to actually free the space.
+
+## Text size and administrator
+
+- The **Text and button size** slider at the bottom right makes everything bigger or smaller (also Ctrl and +, - or 0).
+  It stops at the biggest size that fits your screen, and is remembered.
+- Without administrator rights some files are invisible to the scan or cannot be deleted. **Quit and restart as
+  administrator** (in the window before each scan, and under **Tips**) starts the app again with those rights.
 
 ## Categories
 
@@ -32,7 +42,7 @@ sorted **by size** within each category, with the biggest first.
 | Graphics shader caches | Safe | Rebuilt automatically; games may stutter at first |
 | Developer package caches | Safe | pip, NuGet, npm, Python `__pycache__`... |
 | Other app caches | Safe | Cache folders of all other programs, Explorer thumbnail cache |
-| Windows Update leftovers | Safe | `C:\Windows\SoftwareDistribution\Download` (needs administrator) |
+| Windows Update leftovers | Safe | `C:\Windows\SoftwareDistribution\Download` and downloaded updates kept to share with other PCs (needs administrator) |
 | Crash dumps | Safe | `.dmp`, crash-dump folders and `C:\Windows\MEMORY.DMP`. Keep them while investigating a crash |
 | Logs | Safe | `.log`, `C:\Windows\Logs`, OneDrive logs, Windows event logs with nothing new for 30 days (deleting those needs administrator) |
 | Old installers & app versions | Safe | Installers of programs not found on this PC, old NVIDIA downloads, old Discord versions |
@@ -47,6 +57,7 @@ sorted **by size** within each category, with the biggest first.
 | Office add-in files | Review | Extras that run inside Word, Excel, Outlook... Office downloads the ones it needs again |
 | Edge browser data (not cache) | Careful | Extensions, website data, profile backups. Never your current passwords, cookies, history or bookmarks |
 | OneDrive files | (shown only) | Never deletable here: that would also delete them from the cloud. Use "Free up space" in Explorer |
+| Space with no partition | (shown only) | Part of the same disk that belongs to no drive. On an SSD often set aside on purpose ("over-provisioning"). Shown when you scan a whole drive |
 | Installers of installed apps | Careful | Some programs need their installer to uninstall cleanly |
 | Backup copies | Review | `.bak .old`. Some are the only backup of a save game or settings file |
 | App data in cache-like folders | Careful | Looks like cache or logs but may be real data: Store apps' `LocalCache`, cache folders outside the usual app locations (such as a mod manager's downloads), website data and sign-ins, small databases |
@@ -54,17 +65,20 @@ sorted **by size** within each category, with the biggest first.
 | Old files | Careful | Not changed for N days (default 2 years) and at least the size you set (default 50 MB) |
 | Windows Defender files | Dangerous | Your antivirus' own files. Listed for information only: do not delete |
 
-## The other tabs
+## The other functions
 
-- **Apps & games** lists installed programs and games (Windows, Steam, Epic, Microsoft Store/Xbox), biggest
+- **List Apps & Games** lists installed programs and games (Windows, Steam, Epic, Microsoft Store/Xbox), biggest
   first. **Uninstall...** asks you, then opens the app's own uninstaller, its launcher or Windows Settings. It
   warns you when other apps or games are inside the same folder.
-- **Where is my space?** accounts for all the space used on a drive. It matches every folder to an installed
+- **Where Is My Space?** accounts for all the space used on a drive. It matches every folder to an installed
   app, Windows or your own files, and puts what nothing explains at the top: forgotten Steam downloads, what
   uninstalled games left behind, folders of removed programs. It also says when a game's folder holds much more than
   its launcher reports. **Remove...** works only for Steam leftovers (console downloads, folders of games that are no
   longer installed, game files copied to the wrong folder). It asks first, and says when they cannot go to the Recycle Bin.
-- **All folders by size** shows every folder and big file on the chosen drive or folder by size, including Windows
+  Sizes are what files really take on the disk: a file with two names counts once, and compressed or partly downloaded
+  files count for what they use. **Not readable** is the space no file explains. It shrinks when you run as administrator.
+  Without those rights, a window first offers to restart as administrator; the app then explains the same drive by itself.
+- **List All Folders by Size** shows every folder and big file on the chosen drive or folder by size, including Windows
   and Program Files. It is for looking only: nothing can be deleted there.
 
 ## Built-in safety
@@ -75,7 +89,7 @@ sorted **by size** within each category, with the biggest first.
 - It doesn't follow junctions or symlinks, and it skips OneDrive "online-only" files
   and OneDrive folders, since deleting those would delete them from the cloud too.
 - Nothing is deleted until you tick it **and** confirm.
-- The top right shows how much is in the Recycle Bin (all drives). **Empty...** deletes it for good, after
+- Next to the drive, the window shows how much is in the Recycle Bin (all drives). **Empty...** deletes it for good, after
   asking you.
 - Before each scan, a "Before you scan" window names the browsers and game launchers that are still
   open and gives a few tips. **Close them for me** asks those programs to close normally; it only forces one to close

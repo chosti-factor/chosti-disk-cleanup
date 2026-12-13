@@ -1,5 +1,5 @@
 """
-Chosti Disk Cleanup - the "Where is my space?" tab.
+Chosti Disk Cleanup - the "Where Is My Space?" tab.
 
 Accounts for every byte used on a drive: measures all folders, matches each one to an
 installed app, Windows or the user's own files, and lists what is left with a reason.
@@ -32,18 +32,20 @@ GROUPS = [
     ("windows", "Windows", "cat"),
     ("reserved", "Reserved by Windows (memory and hibernation)", "cat"),
     ("hidden", "Hidden space", "cat"),
-    ("outside", "On the same disk, but outside this drive (not counted above)", "alert"),
+    ("onedrive", "OneDrive files on this PC (for information)", "info"),
+    ("outside", "Same disk, outside this drive (for information)", "info"),
 ]
 ABOUT = {
     "left": "Space nothing is using any more, or that its launcher does not show you. Check before removing.",
     "unknown": "Program folders that match no installed app. Often left behind by removed programs, but "
                "portable programs look the same.",
-    "apps": "Remove these from the Apps & games tab, never by deleting folders.",
+    "apps": "Remove these with List Apps & Games, never by deleting folders.",
     "data": "Settings, saves, caches and downloads. A very big one is worth a look inside.",
     "user": "Documents, downloads, projects and folders you or a program made on the drive.",
-    "windows": "Leave it alone. Use 'Files to clean' for the parts that can go.",
+    "windows": "Leave it alone. Use 'Clean Up Files' for the parts that can go.",
     "reserved": "Managed by Windows. Do not delete by hand.",
-    "outside": "Space on the physical disk that this drive letter does not include.",
+    "onedrive": "Deleting these also deletes them from the cloud. To free the space, use 'Free up space' in Explorer.",
+    "outside": "Not counted above: this drive letter does not include it.",
     "hidden": "Space Windows reports as used, but which is not in any file this program can read.",
 }
 SMALL = 20 * 1024 * 1024          # rows below this are added together
@@ -58,11 +60,11 @@ PROFILE_FILES = {"desktop", "documents", "downloads", "pictures", "videos", "mus
 # Folders whose name says nothing about the app they belong to.
 KNOWN = {
     "dotnet": "Microsoft .NET, needed by many programs.", "wsl": "Windows Subsystem for Linux.",
-    "pip": "Python package downloads. Listed in Files to clean.",
-    "nuget": "Developer package downloads. Listed in Files to clean.",
-    "npm-cache": "Developer package downloads. Listed in Files to clean.",
-    "crashdumps": "Crash dumps. Listed in Files to clean.",
-    "d3dscache": "Graphics shader cache. Listed in Files to clean.",
+    "pip": "Python package downloads. Listed in Clean Up Files.",
+    "nuget": "Developer package downloads. Listed in Clean Up Files.",
+    "npm-cache": "Developer package downloads. Listed in Clean Up Files.",
+    "crashdumps": "Crash dumps. Listed in Clean Up Files.",
+    "d3dscache": "Graphics shader cache. Listed in Clean Up Files.",
     "amd": "AMD drivers and tools.", "intel": "Intel drivers and tools.",
 }
 
@@ -112,11 +114,12 @@ class Matcher:
 
 
 class Row:
-    __slots__ = ("group", "path", "name", "why", "size", "extra", "remove", "files")
+    __slots__ = ("group", "path", "name", "why", "size", "extra", "remove", "files", "unused")
 
     def __init__(self, group, path, name, why):
         self.group, self.path, self.name, self.why, self.size = group, path, name, why, 0
         self.extra = 0          # bytes the launcher does not know about
+        self.unused = False     # space on the disk that belongs to no partition
         self.remove = ""        # "" = look only, "depot" / "uninstalled" = whole folder, "loose" = self.files
         self.files = []         # [(path, size)] for "loose"
 
@@ -214,7 +217,7 @@ def explain(top, apps):
             if low in OLD_WINDOWS:
                 return row("left", c.path, name, "Left by a Windows update. Remove it with Windows' Disk Cleanup."), ""
             if low in ("nvidia", "amd", "intel"):
-                return row("left", c.path, name, "Unpacked driver installers. Listed in Files to clean."), ""
+                return row("left", c.path, name, "Unpacked driver installers. Listed in Clean Up Files."), ""
             if low in WINDOWS_ROOT:
                 return row("windows", c.path, name, ""), inner
             if inner == "programs":
@@ -234,6 +237,8 @@ def explain(top, apps):
         if kind == "profile":
             if low == "appdata":
                 return row("data", c.path, "AppData (loose files)", ""), "profile-appdata"
+            if low == "onedrive" or low.startswith("onedrive - "):
+                return row("onedrive", c.path, name, "Files stored here. Files that are only in the cloud use no space."), ""
             if low in PROFILE_FILES or low.startswith("onedrive"):
                 return row("user", c.path, name, "Your files."), ""
             if low.startswith("."):
@@ -257,11 +262,13 @@ def explain(top, apps):
             return row("data" if kind == "data" else "apps", c.path, f"{name} (other files)",
                        "Shared by installed apps."), "own" if kind == "own" else "vendor"
         if low == "temp" and kind == "data":
-            return row("data", c.path, "Temp", "Temporary files. Listed in Files to clean."), ""
+            return row("data", c.path, "Temp", "Temporary files. Listed in Clean Up Files."), ""
         if low in ("microsoft", "windowsapps", "package cache", "windows nt", "windows defender", "windows kits",
                    "microsoft.net", "modifiablewindowsapps", "packages", "regid.1991-06.com.microsoft"):
             return row("apps" if kind == "programs" else "data", c.path, name,
                        sv.NOTES.get(tail, "Part of Windows or Microsoft programs.")), ""
+        if parent.endswith("\\windowsapps"):         # only Windows itself puts folders there
+            return row("apps", c.path, name.split("_")[0], "Microsoft Store app, or a part that Store apps need."), ""
         if low in KNOWN:
             return row("apps" if kind == "programs" else "data", c.path, name, KNOWN[low]), ""
         who = match.find(name) or (match.maker(os.path.basename(parent)) if kind == "vendor" else "")
@@ -287,7 +294,7 @@ def explain(top, apps):
                 note = sv.NOTES.get(os.path.splitdrive(path)[1].strip("\\").lower(), "")
                 memory = name.lower() in ("pagefile.sys", "hiberfil.sys", "swapfile.sys")
                 if not note and name.lower().endswith((".tmp", ".dmp")):
-                    note = "Temporary or crash file. Listed in Files to clean."
+                    note = "Temporary or crash file. Listed in Clean Up Files."
                 row("reserved" if memory else r.group, path, name, note).size += size
                 r.size -= size
         parent = os.path.normcase(n.path)
@@ -447,6 +454,7 @@ def outside_drive(drive):
                     "Often set aside on purpose on an SSD (\"over-provisioning\", for example by Samsung Magician) to keep it "
                     "fast and make it last. Change it there or in Windows' Disk Management.")
             r.size = int(f[1]) - int(f[2])
+            r.unused = True
         else:
             continue
         if r.size >= 1 << 20:
@@ -488,9 +496,9 @@ def build_report(root, admin, cancel, progress):
             rest -= vss
         if rest > 0:
             why = (f"{len(denied)} folders could not be opened" if denied else "No folder was blocked")
-            why += ("; the rest is the drive's own index." if admin else
-                    ". Can include restore points, space Windows keeps free for updates, and the drive's own index. "
-                    "Run as administrator to see more.")
+            why += ("; the rest is mostly space kept free for updates and the drive's own index." if admin else
+                    ". Can include Windows' crash dumps and service data, restore points, space kept free for updates, "
+                    "and the drive's own index. Run as administrator to see more.")
             r = Row("hidden", "", "Not readable", why)
             r.size = rest
             rows.append(r)
@@ -499,16 +507,41 @@ def build_report(root, admin, cancel, progress):
                     "Some files have two names or are stored compressed, so they look bigger than they are.")
             r.size = rest
             rows.append(r)
+        log.info("not readable or counted differently: %s bytes; restore points: %s bytes", rest, vss)
+        if admin:                                        # what normal users cannot see, in more detail
+            for name in ("serviceprofiles", "system32", "systemtemp", "temp", "prefetch"):
+                _log_biggest(top, os.path.join(root, "Windows", name))
         log.debug("unreadable folders: %s", "; ".join(denied[:300]))
         if admin:                                        # raw Windows answer, to study the hidden part later
             try:
                 out = subprocess.run(["fsutil", "storagereserve", "query", root[:2]], capture_output=True, text=True,
                                      errors="replace", timeout=20, creationflags=subprocess.CREATE_NO_WINDOW).stdout
                 log.info("space Windows keeps for updates:\n%s", out.strip())
+                out = subprocess.run(["fsutil", "fsinfo", "ntfsinfo", root[:2]], capture_output=True, text=True,
+                                     errors="replace", timeout=20, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+                log.info("the drive's own index:\n%s", out.strip())
             except (OSError, subprocess.SubprocessError) as exc:
                 log.debug("cannot read storage reserve: %s", exc)
         rows += outside_drive(root[:2])                  # group "outside" is not part of 'used'
     return rows, used, len(denied)
+
+
+def _log_biggest(top, path):
+    """Writes the biggest folders inside 'path' to the log."""
+    want, node = os.path.normcase(path), top
+    while node and os.path.normcase(node.path) != want:
+        node = next((c for c in node.folders if (want + os.sep).startswith(os.path.normcase(c.path) + os.sep)), None)
+    if not node:
+        return
+    found, stack = [], [(node, 0)]
+    while stack:
+        n, depth = stack.pop()
+        own = n.size - sum(c.size for c in n.folders)
+        if own >= 100 << 20:
+            found.append((own, n.path))
+        stack += [(c, depth + 1) for c in n.folders]
+    log.info("inside %s (%d MB): %s", path, node.size >> 20,
+             "; ".join(f"{p} {s >> 20} MB" for s, p in sorted(found, reverse=True)[:8]) or "no big folder")
 
 
 class ReportTab(ttk.Frame):
@@ -541,6 +574,7 @@ class ReportTab(ttk.Frame):
             self.tree.column(col, width=app.sc(width), anchor=anchor, stretch=col == "why")
         self.tree.tag_configure("cat", font=app.bold)
         self.tree.tag_configure("alert", font=app.bold, foreground="#cf222e")
+        self.tree.tag_configure("info", font=app.bold, foreground="#0067c0")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._selected())
         self.tree.bind("<Double-1>", self._double)
 
@@ -553,6 +587,8 @@ class ReportTab(ttk.Frame):
             messagebox.showerror("Space", f"'{root}' is not a folder or drive.")
             return
         root = os.path.abspath(root)
+        if not self.app.before_explain():
+            return
         self.load_btn.configure(text="Stop")
         log.info("space report for %s", root)
         t = time.time()
@@ -591,7 +627,7 @@ class ReportTab(ttk.Frame):
             if not rows:
                 continue
             total = sum(r.size for r in rows)
-            gid = self.tree.insert("", "end", text=title, tags=(tag,), open=tag == "alert" and total >= 1 << 30,
+            gid = self.tree.insert("", "end", text=title, tags=(tag,), open=tag in ("alert", "info") and total >= 1 << 30,
                                    values=(self.size(total), share(total), ABOUT[key]))
             small = [r for r in rows if 0 < r.size < SMALL]
             for r in rows:
