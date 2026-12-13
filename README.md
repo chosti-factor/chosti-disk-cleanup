@@ -6,11 +6,20 @@ sorted **by size** within each category, with the biggest first.
 
 ## Running it
 
+**The easy way:** download `Chosti-Disk-Cleanup.exe` from the
+[latest release](https://github.com/chosti-factor/chosti-disk-cleanup/releases/latest) and double-click it. It is one
+file, needs no Python and installs nothing. Windows 10 or 11, 64-bit. To get rid of it, delete the file and the folder
+`%LOCALAPPDATA%\ChostiDiskCleanup` (settings and log).
+
+The .exe is not signed, because certificates cost money. Windows may therefore show "Windows protected your PC" the first
+time. If you downloaded it from the page above, choose **More info**, then **Run anyway**. The release page lists the file's
+SHA-256, so you can check it, or you can run the source code instead:
+
 1. Install Python 3 from https://www.python.org/downloads/ (tick **"Add python.exe to PATH"**).
    Nothing else is needed: it uses only Python's built-in libraries.
 2. Double-click **`Chosti Disk Cleanup.bat`**, or run `python disk_cleanup.py`.
    - To also clean Windows Update leftovers, `C:\Windows\Temp` and system logs,
-     right-click `Chosti Disk Cleanup.bat` and choose **Run as administrator**.
+     right-click `Chosti Disk Cleanup.bat` (or the .exe) and choose **Run as administrator**.
 
 ## How to use
 
@@ -107,7 +116,7 @@ To remove `Windows.old` (a previous Windows version), use Windows' own
 
 Everything the program does is written to `logs\chosti_disk_cleanup.log`, next to
 `disk_cleanup.py`. Click **Open log** in the app to find it. If that folder can't be
-written to, the log goes to `%LOCALAPPDATA%\ChostiDiskCleanup\logs` instead.
+written to, the log goes to `%LOCALAPPDATA%\ChostiDiskCleanup\logs` instead. The .exe always uses that second folder.
 
 The log records:
 - **Start-up:** version, Python, Windows version, whether you're running as administrator.
@@ -121,6 +130,11 @@ The log records:
 for smaller logs. The log rotates automatically: at most 5 files of 5 MB each.
 If something goes wrong, send the log file.
 
+## Building the .exe
+
+On Windows: `pip install pyinstaller pillow`, then `python build_exe.py`. The result is `dist\Chosti-Disk-Cleanup.exe`.
+
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The .exe also contains Python and Tcl/Tk, which have their own free licenses
+(`Third-party-licenses.txt` on the release page).

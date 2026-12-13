@@ -45,7 +45,10 @@ IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Chosti Disk Cleanup"
-APP_VERSION = "1.15"
+APP_VERSION = "1.16"
+FROZEN = getattr(sys, "frozen", False)      # running as the single .exe made by build_exe.py
+# The .exe unpacks itself into a folder in Temp while it runs. Never offer that folder, or the .exe, for deletion.
+OWN_FILES = {os.path.normcase(os.path.realpath(p)) for p in (getattr(sys, "_MEIPASS", ""), sys.executable) if p} if FROZEN else set()
 log = logging.getLogger("chosti")
 LOG_FILE = None   # set by setup_logging()
 MAX_ROWS_PER_CATEGORY = 3000   # rows shown per category (the rest are grouped)
@@ -467,6 +470,9 @@ class Scanner:
                                 log.debug("skipping link/junction/cloud folder %s", e.path)
                                 continue
                             name_l = e.name.lower()
+                            if OWN_FILES and os.path.normcase(os.path.realpath(e.path)) in OWN_FILES:
+                                log.debug("skipping this program's own folder %s", e.path)
+                                continue
                             if self._skip_dir(e.path, name_l, drive_root):
                                 log.debug("skipping protected folder %s", e.path)
                                 if IS_WIN and name_l == "windows":
@@ -506,6 +512,8 @@ class Scanner:
                     n_bytes += size
                     name_l = e.name.lower()
                     if name_l in SKIP_FILE_NAMES:
+                        continue
+                    if OWN_FILES and name_l.endswith(".exe") and os.path.normcase(os.path.realpath(e.path)) in OWN_FILES:
                         continue
                     ext = os.path.splitext(name_l)[1]
                     if title:
@@ -1115,11 +1123,13 @@ def is_admin():
 def start_as_admin(path, explain=False):
     """Starts a second copy with administrator rights (Windows asks first). True if it started.
     explain: it goes straight to "Where Is My Space?" and explains that drive."""
-    script = [] if getattr(sys, "frozen", False) else [os.path.abspath(__file__)]
+    script = [] if FROZEN else [os.path.abspath(__file__)]
     params = subprocess.list2cmdline(script + ["--path", path] + (["--explain"] if explain else []))
     shell = ctypes.WinDLL("shell32")
     shell.ShellExecuteW.restype = ctypes.c_void_p
-    code = shell.ShellExecuteW(None, "runas", sys.executable, params, os.path.dirname(os.path.abspath(__file__)), 1) or 0
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"      # the new copy must unpack its own files, ours disappear
+    folder = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
+    code = shell.ShellExecuteW(None, "runas", sys.executable, params, folder, 1) or 0
     log.info("restart as administrator: %s", "started" if code > 32 else f"not started (code {code})")
     return code > 32
 
@@ -2419,8 +2429,8 @@ class App:
 
 
 def _log_dirs():
-    here = os.path.dirname(os.path.abspath(sys.argv[0] or __file__))
-    yield os.path.join(here, "logs")
+    if not FROZEN:                     # the .exe can be anywhere, such as Downloads: keep that folder tidy
+        yield os.path.join(os.path.dirname(os.path.abspath(sys.argv[0] or __file__)), "logs")
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     yield os.path.join(base, "ChostiDiskCleanup", "logs")
 
@@ -2457,12 +2467,14 @@ def setup_logging():
     log.info("=" * 70)
     log.info("%s %s starting", APP_NAME, APP_VERSION)
     log.info("python %s (%s) on %s", platform.python_version(), sys.executable, platform.platform())
-    log.info("script: %s", os.path.abspath(__file__))
+    log.info("program: %s", sys.executable if FROZEN else os.path.abspath(__file__))
     log.info("administrator: %s   recycle bin support: %s", is_admin(), HAVE_TRASH)
 
 
 def main():
     setup_logging()
+    if FROZEN and IS_WIN:                    # programs started from here must not load DLLs from our folder
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
     if IS_WIN:
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)   # sharp text on high-DPI screens
