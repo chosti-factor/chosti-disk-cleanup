@@ -2,6 +2,9 @@
 
 What changed in each version, newest first. Versions before 1.12 were not published.
 
+## 2.0.3 (2026-12-13)
+- Windows' event logs and the logs of Windows Update's repair service are no longer listed, because Windows does not let anyone delete them.
+
 ## 2.0.2 (2026-12-13)
 - **How full is the drive?** Next to the chosen drive you see its name and a bar: green up to 75% full, yellow above that, red from 90%.
   List Apps & Games shows all your drives.

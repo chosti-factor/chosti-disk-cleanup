@@ -1,8 +1,16 @@
 # Chosti Disk Cleanup
 
-A small Windows program that scans a drive or folder, suggests files you can
-delete, and lets you clean them up. Files are grouped **by category**, and
-sorted **by size** within each category, with the biggest first.
+**Finds out what is really filling your Windows drives, and what is safe to delete.**
+
+- **Clean Up Files:** junk, duplicates, old installers and leftovers of removed apps, grouped by how safe they are to delete, with
+  the biggest first. Files go to the Recycle Bin by default.
+- **Where Is My Space?** accounts for all the space used on a drive, including what Windows' own Storage page does not explain.
+- **List Apps & Games** shows everything installed on all your drives, biggest first.
+- **List All Folders by Size** shows what takes up the space in any drive or folder.
+
+Nothing is deleted until you tick it and confirm.
+
+**[Download the latest version](https://github.com/chosti-factor/chosti-disk-cleanup/releases/latest)** for Windows 10 or 11 (64-bit). It is free, and needs no Python.
 
 ## Running it
 
@@ -66,7 +74,7 @@ working (it stands still if you switched off animation effects in Windows).
 | Other app caches | Safe | Cache folders of all other programs, Explorer thumbnail cache |
 | Windows Update leftovers | Safe | `C:\Windows\SoftwareDistribution\Download` and downloaded updates kept to share with other PCs (needs administrator) |
 | Crash dumps | Safe | `.dmp`, crash-dump folders and `C:\Windows\MEMORY.DMP`. Keep them while investigating a crash |
-| Logs | Safe | `.log`, `C:\Windows\Logs`, OneDrive logs, Windows event logs with nothing new for 30 days (deleting those needs administrator) |
+| Logs | Safe | `.log`, `.etl`, `C:\Windows\Logs` (needs administrator), OneDrive logs. Not Windows' event logs: Windows does not let them be deleted |
 | Old installers & app versions | Safe | Installers of programs not found on this PC, old NVIDIA downloads, old Discord versions |
 | Clipchamp videos & projects | Review | Better removed inside Clipchamp; deleting the files can break projects |
 | Duplicate files | Review | Identical content. The newest (most recently modified) copy is kept and not listed; the older copies are listed. Rest the mouse on one to see where the copy that stays is |

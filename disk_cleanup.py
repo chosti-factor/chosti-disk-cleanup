@@ -48,7 +48,7 @@ IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Chosti Disk Cleanup"
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
 FROZEN = getattr(sys, "frozen", False)      # running as the single .exe made by build_exe.py
 # The .exe unpacks itself into a folder in Temp while it runs. Never offer that folder, or the .exe, for deletion.
 OWN_FILES = {os.path.normcase(os.path.realpath(p)) for p in (getattr(sys, "_MEIPASS", ""), sys.executable) if p} if FROZEN else set()
@@ -88,7 +88,7 @@ CATEGORIES = [
      "Snapshots saved when Windows or a program crashed (.dmp). They can be very big. Keep "
      "them if you are still trying to find out why something crashes."),
     ("logs", "Logs", "Safe",
-     "Log files (.log), OneDrive's logs, and Windows event logs with nothing new in the last 30 days. "
+     "Log files (.log and .etl) of Windows and other programs, and OneDrive's logs. "
      "Only useful when troubleshooting a problem."),
     ("oldapps", "Old installers & app versions", "Safe",
      "Installers of programs that were not found on this PC, and old versions that NVIDIA and "
@@ -283,7 +283,8 @@ WIN_SKIP_AT_DRIVE_ROOT = {
     "$getcurrent", "onedrivetemp",
 }
 SKIP_DIR_NAMES = {".git", ".svn", ".hg", "package cache", "winsxs", "$recycle.bin",
-                  "system volume information", ".trash", ".trashes"}
+                  "system volume information", ".trash", ".trashes",
+                  "waasmedic"}       # logs of Windows Update's repair service: Windows refuses to delete them
 SKIP_FILE_NAMES = {"pagefile.sys", "hiberfil.sys", "swapfile.sys", "dumpstack.log",
                    "dumpstack.log.tmp", "bootmgr", "bootnxt", "ntuser.dat"}
 POSIX_SKIP_PATHS = {"/proc", "/sys", "/dev", "/run", "/boot", "/snap", "/System",
@@ -298,9 +299,8 @@ FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x400000
 CLOUD_ONLY = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
 
 F_TEMP, F_CACHE, F_DOWNLOADS, F_DUMPS, F_WINUPDATE, F_APPDATA, F_SECURITY = 1, 2, 4, 8, 16, 32, 64
-F_LOGS, F_DRIVERS, F_SETUP, F_EVENTS = 128, 256, 512, 1024
+F_LOGS, F_DRIVERS, F_SETUP = 128, 256, 512
 OLD_DOWNLOAD_DAYS = 90
-OLD_EVENT_LOG_DAYS = 30
 ONEDRIVE_LOG_EXT = {".odl", ".odlsent", ".odlgz", ".aodl"}
 INSTALLER_MIN = 256 * 1024      # smaller .exe/.msi files are not checked
 
@@ -316,7 +316,7 @@ WINDOWS_JUNK_DIRS = [
     ("Minidump", F_DUMPS),
     ("LiveKernelReports", F_DUMPS),
     ("Panther", F_SETUP),
-    (os.path.join("System32", "winevt", "Logs"), F_EVENTS),
+    # not System32\winevt\Logs: Windows keeps its event logs open, so they cannot be deleted
 ]
 # Single files in C:\\Windows worth listing, with their category.
 WINDOWS_JUNK_FILES = [("MEMORY.DMP", "dumps")]     # full crash dump, often several GB
@@ -626,10 +626,6 @@ class Scanner:
                     if special and not flags & F_SECURITY:
                         results[meaning[special[0]]].append(
                             FileRec(e.path, size, mtime, meaning[special[0]], group=special[1]))
-                        continue
-                    if flags & F_EVENTS:           # the newer ones are still useful
-                        if ext == ".evtx" and mtime < now - OLD_EVENT_LOG_DAYS * 86400:
-                            results["logs"].append(FileRec(e.path, size, mtime, "logs"))
                         continue
                     # installers: is their program still on this PC?
                     verdict = ""
