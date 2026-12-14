@@ -559,11 +559,11 @@ class ReportTab(ttk.Frame):
         self.load_btn.mover.pack(side="left")
         self.info = tk.StringVar(value="Accounts for all the space used on the drive chosen above, including what no "
                                        "installed app explains.")
-        ttk.Label(bar, textvariable=self.info).pack(side="left", padx=app.sc(12))
         self.show_btn = app.icon(ttk.Button(bar, text="Show in folder", command=self.show, state="disabled"), "browse")
         self.show_btn.pack(side="right")
         self.remove_btn = app.icon(ttk.Button(bar, text="Remove...", command=self.remove, state="disabled"), "bin")
         self.remove_btn.pack(side="right", padx=app.sc(8))
+        ttk.Label(bar, textvariable=self.info).pack(side="left", padx=app.sc(12))      # last, so it gives way and not the buttons
 
         box = sv.SortableTree(self, ("size", "share", "why"), "tree headings")
         box.pack(fill="both", expand=True)

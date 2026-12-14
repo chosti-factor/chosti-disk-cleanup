@@ -38,7 +38,7 @@ def rounded(w, h, r, fill, edge=None, line=1.0, under=None):
     """Picture of a rounded box with smooth corners. edge: colour of a line around it, line: its width.
     under: a darker colour for the bottom line, as Windows 11 gives its buttons and text fields."""
     r = min(r, w / 2, h / 2)
-    n = min(int(r) + 2, (min(w, h) + 1) // 2)            # only the corners need to be worked out pixel by pixel
+    n = min(int(r) + 2, min(w, h) // 2)            # only the corners need to be worked out pixel by pixel
     f, e = _rgb(fill), _rgb(edge or fill)
     u = _rgb(under) if under else e
 

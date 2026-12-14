@@ -16,7 +16,7 @@ Python. Windows 10 or 11, 64-bit.
 | Update | Press **Updates** in the app, or run a newer installer. Your settings stay | Press **Updates** to see if there is a newer one; it opens the download page |
 | Remove | Windows Settings > Apps > Installed apps > Chosti Disk Cleanup > Uninstall | Delete the file and the folder `%LOCALAPPDATA%\ChostiDiskCleanup` (settings and log) |
 
-The app only goes online when you press **Updates**. It then asks GitHub for the newest version, and the installed app downloads it
+The title of the window shows which version you have. The app only goes online when you press **Updates**. It then asks GitHub for the newest version, and the installed app downloads it
 only if you say yes. The download is installed only if it matches the checksum GitHub publishes for it.
 
 The .exe is not signed, because certificates cost money. Windows may therefore show "Windows protected your PC" the first
@@ -39,6 +39,7 @@ working (it stands still if you switched off animation effects in Windows).
 
 1. Choose **Clean Up Files** at the top. The other three buttons are explained under "The other functions".
 2. Pick a drive (or **Browse...** to a folder), change **What to look for** if you like, and press **Scan**.
+   The bar next to the drive shows how full it is: green up to 75%, yellow above that, red from 90%.
 3. Open a category with the arrow to see its files. Tick files by clicking the ☐ box
    (or select rows and press **Space**). Ticking a category ticks everything in it.
    **Tick all 'Safe' categories** is the one-click option.

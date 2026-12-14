@@ -2,6 +2,12 @@
 
 What changed in each version, newest first. Versions before 1.12 were not published.
 
+## 2.0.2 (2026-12-13)
+- **How full is the drive?** Next to the chosen drive you see its name and a bar: green up to 75% full, yellow above that, red from 90%.
+  List Apps & Games shows all your drives.
+- At large text sizes the button "Show in folder" is no longer cut off.
+- The version number is in the title of the window, and appears when you rest the mouse on **Updates**.
+
 ## 2.0.1 (2026-12-13)
 - The installer can no longer be open twice. After an extra double-click, a second window stayed open behind the first one.
 - The running window and the installed app now have the same identity for Windows, so a taskbar button belongs to its shortcut.

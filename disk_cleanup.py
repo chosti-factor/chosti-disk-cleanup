@@ -48,7 +48,7 @@ IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 
 APP_NAME = "Chosti Disk Cleanup"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 FROZEN = getattr(sys, "frozen", False)      # running as the single .exe made by build_exe.py
 # The .exe unpacks itself into a folder in Temp while it runs. Never offer that folder, or the .exe, for deletion.
 OWN_FILES = {os.path.normcase(os.path.realpath(p)) for p in (getattr(sys, "_MEIPASS", ""), sys.executable) if p} if FROZEN else set()
@@ -1305,7 +1305,7 @@ START = ("Press Scan to see what you can clean",
 class App:
     def __init__(self, root):
         self.root = root
-        root.title(APP_NAME + ("" if is_admin() else "  (not administrator - some folders are skipped)"))
+        root.title(f"{APP_NAME} {APP_VERSION}" + ("" if is_admin() else "  (not administrator - some folders are skipped)"))
         # sizes below are for a 100% display; sc() scales them (e.g. x2.25 at 225%)
         self.screen_scale = self.scale = max(1.0, root.winfo_fpixels("1i") / 96) if IS_WIN else 1.0
         self.actions = []        # the filled buttons, resized together with the rest
@@ -1358,7 +1358,10 @@ class App:
         self._draw_function_icons()
         if IS_WIN and page == str(self.apps_tab):        # apps are listed for all drives at once
             self.drive_row.pack_forget()
+            self.all_drives.show(list(self.path_box["values"]))
+            self.all_drives.pack(fill="x", padx=self.margin, pady=(0, self.gap), before=self.tabs)
         elif not self.drive_row.winfo_manager():
+            self.all_drives.pack_forget()
             self.drive_row.pack(fill="x", padx=self.margin, pady=(0, self.gap), before=self.tabs)
 
     def _draw_function_icons(self):
@@ -1389,7 +1392,7 @@ class App:
     def _needed(self):
         """Smallest window in which every button shows (the lists can shrink)."""
         self.root.update_idletasks()
-        parts = [w for w in self.root.winfo_children() if w.winfo_manager() == "pack" and w is not self.tabs]
+        parts = [w for w in self.root.winfo_children() if w.winfo_manager() == "pack" and w not in (self.tabs, self.all_drives)]
         parts += [w for w in self.clean_page.winfo_children() if w is not self.list_frame]
         if self.drive_row not in parts:
             parts.append(self.drive_row)
@@ -1441,8 +1444,8 @@ class App:
         for button in self.actions:
             if button.winfo_exists():
                 button.resize(self.sc(16))
-        for mover in self.movers:
-            mover.resize()
+        for thing in self.movers + [self.meter, self.all_drives]:
+            thing.resize()
         self._draw_function_icons()
         self.root.update_idletasks()
         for box in [self.path_box] + [w for w in self.opts.winfo_children() if w.winfo_class() == "TSpinbox"]:
@@ -1598,7 +1601,7 @@ class App:
         top.pack(fill="x", padx=margin, pady=(0, gap))
         ttk.Label(top, text="Drive or folder", style=on + "TLabel").pack(side="left")
         self.path_var = tk.StringVar()
-        self.path_box = ttk.Combobox(top, textvariable=self.path_var, width=40)
+        self.path_box = ttk.Combobox(top, textvariable=self.path_var, width=30)
         self.path_box.pack(side="left", padx=self.sc(10))
         self.path_box.bind("<<ComboboxSelected>>", lambda e: self._update_space())
         self.path_box.bind("<FocusOut>", lambda e: self._update_space())
@@ -1607,12 +1610,15 @@ class App:
         again.pack(side="left", padx=self.sc(6))
         self.refresh_tip = space_view.Tip(again, "Refresh", self)
         self.space_var = tk.StringVar()
-        ttk.Label(top, textvariable=self.space_var, style=on + "TLabel").pack(side="left", padx=self.sc(10))
+        self.meter = space_view.DriveMeter(top, self, human)
+        self.meter.pack(side="left", padx=(self.sc(14), self.sc(10)))
         self.bin_var = tk.StringVar()
         if IS_WIN:
             self.bin_btn = self.icon(ttk.Button(top, text="Empty...", style=on + "TButton", command=self.empty_recycle_bin), "bin")
             self.bin_btn.pack(side="right")
             ttk.Label(top, textvariable=self.bin_var, style=on + "TLabel").pack(side="right", padx=self.sc(10))
+
+        self.all_drives = space_view.DriveRow(self.root, self, human, padding=(self.sc(7), self.sc(10)), **card)     # List Apps & Games
 
         # 3. one page per function; the buttons above choose the page
         ttk.Style().layout("Pages.TNotebook.Tab", [])
@@ -1776,6 +1782,7 @@ class App:
         if IS_WIN:
             self.update_btn = self.icon(ttk.Button(status, text="Updates", command=self.check_updates), "refresh")
             self.update_btn.pack(side="right", padx=(self.sc(6), 0))
+            self.update_tip = space_view.Tip(self.update_btn, f"You have version {APP_VERSION}. Click to look for a newer one.", self, above=True)
         # packed last, so a long message is cut off instead of pushing the slider away
         self.status_mover = self.mover(status, 18, right=8)
         self.status_mover.pack(side="left")
@@ -1797,7 +1804,9 @@ class App:
 
     def _update_space(self):
         p = self.path_var.get().strip()
-        self.space_var.set(describe_space(p) if p and os.path.isdir(p) else "")
+        known = bool(p) and os.path.isdir(p)
+        self.space_var.set(describe_space(p) if known else "")
+        self.meter.show(p if known else "")
         self._update_bin()
 
     def _update_bin(self):

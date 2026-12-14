@@ -22,7 +22,9 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+import icons
 import speed
+import theme
 
 IS_WIN = os.name == "nt"
 if IS_WIN:
@@ -289,7 +291,8 @@ def start_uninstaller(app):
 class Tip:
     """A short text next to the mouse while it rests on a button that only has an icon."""
 
-    def __init__(self, widget, text, app):
+    def __init__(self, widget, text, app, above=False):
+        self.above = above                     # for buttons at the bottom of the window
         self.widget, self.text, self.app, self.timer, self.win = widget, text, app, None, None
         widget.bind("<Enter>", self._enter, add="+")
         for event in ("<Leave>", "<ButtonPress>", "<Destroy>"):
@@ -315,7 +318,8 @@ class Tip:
         tk.Label(win, text=self.text, background="#ffffff", foreground="#1b1b1b", padx=sc(9), pady=sc(5)).pack(padx=1, pady=1)
         win.update_idletasks()
         x = self.widget.winfo_rootx() + (self.widget.winfo_width() - win.winfo_reqwidth()) // 2
-        win.geometry(f"+{x}+{self.widget.winfo_rooty() + self.widget.winfo_height() + sc(4)}")
+        y = -win.winfo_reqheight() - sc(4) if self.above else self.widget.winfo_height() + sc(4)
+        win.geometry(f"+{x}+{self.widget.winfo_rooty() + y}")
         win.deiconify()
 
 
@@ -326,6 +330,110 @@ def show_bar(bar, first, last):
         bar.grid_remove()
     else:
         bar.grid()
+
+
+GREEN, YELLOW, RED = "#2e9e4f", "#e5a50a", "#d13438"
+NEARLY_FULL, FULL = 75, 90                     # percent: from here yellow, from here red (the user's choice)
+
+
+def drive_of(path):
+    return os.path.splitdrive(os.path.abspath(path))[0] + os.sep if os.name == "nt" else path
+
+
+def drive_name(drive):
+    """'Games (D:)', or 'Local Disk (C:)' for a drive without a name, as Windows Explorer shows it."""
+    if os.name != "nt":
+        return drive
+    name = ctypes.create_unicode_buffer(261)
+    ctypes.windll.kernel32.GetVolumeInformationW(ctypes.c_wchar_p(drive), name, 261, None, None, None, None, 0)
+    return f"{name.value or 'Local Disk'} ({drive.rstrip(os.sep)})"
+
+
+class DriveMeter(ttk.Frame):
+    """A drive as in Windows' This PC: icon, name, a bar that shows how full it is, and the free space."""
+
+    def __init__(self, parent, app, human, width=230, short=False):
+        on = "On." if app.themed else ""
+        super().__init__(parent, **({"style": "On.TFrame"} if app.themed else {}))
+        self.app, self.human, self.width, self.short = app, human, width, short
+        self.percent = None
+        self.icon = ttk.Label(self, style=on + "TLabel")
+        self.icon.grid(row=0, column=0, rowspan=3, padx=(0, app.sc(10)))
+        self.name = ttk.Label(self, style=on + "TLabel")
+        self.name.grid(row=0, column=1, sticky="w")
+        self.full = ttk.Label(self, style=on + "TLabel")
+        self.full.grid(row=0, column=2, sticky="e", padx=(app.sc(6), 0))
+        self.bar = tk.Canvas(self, highlightthickness=0, borderwidth=0,
+                             background=ttk.Style().lookup(on + "TLabel", "background") or "#ffffff")
+        self.bar.grid(row=1, column=1, columnspan=2, sticky="ew")
+        self.free = ttk.Label(self, style=on + "TLabel")
+        self.free.grid(row=2, column=1, columnspan=2, sticky="w")
+        self.columnconfigure(1, weight=1)
+        self.bar.bind("<Configure>", self._draw)
+        self.resize()
+
+    def show(self, path):
+        """Shows the drive that holds this path. Empty if there is no such drive."""
+        self.percent = None
+        texts = "", "", ""
+        try:
+            use = shutil.disk_usage(path)
+            if use.total:
+                self.percent = 100 * (use.total - use.free) / use.total
+                free = f"{self.human(use.free)} free" + ("" if self.short else f" of {self.human(use.total)}")
+                texts = drive_name(drive_of(path)), f"{self.percent:.0f}% full", free
+        except (OSError, ValueError):
+            pass
+        for label, text in zip((self.name, self.full, self.free), texts):
+            label.configure(text=text)
+        self.resize()
+
+    def color(self):
+        return RED if self.percent >= FULL else YELLOW if self.percent > NEARLY_FULL else GREEN
+
+    def resize(self):
+        sc = self.app.sc
+        self.icon.configure(image=icons.get("large", sc(30), "#5c5c5c") if self.percent is not None else "")
+        self.bar.configure(width=sc(self.width), height=sc(10))
+        self._draw()
+
+    def _draw(self, _event=None):
+        w, h = self.bar.winfo_width(), self.app.sc(10)
+        self.bar.delete("all")
+        if self.percent is None or w < 3 * h:
+            return
+        thick = h - 2 * (h // 5)
+        fill = max(thick, round(w * min(self.percent, 100) / 100))
+        self.shots = [theme.rounded(w, thick, thick / 2, "#e3e3e3"), theme.rounded(fill, thick, thick / 2, self.color())]
+        for shot in self.shots:
+            self.bar.create_image(0, (h - thick) // 2, image=shot, anchor="nw")
+
+
+class DriveRow(ttk.Frame):
+    """All drives of this PC next to each other, for the page that covers them all."""
+
+    def __init__(self, parent, app, human, **kw):
+        super().__init__(parent, **kw)
+        self.app, self.human, self.meters = app, human, {}
+
+    def show(self, drives):
+        if os.name == "nt":                    # a network drive that does not answer must not hold up the window
+            drives = [d for d in drives if ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(d)) != 4]
+        if list(self.meters) != drives:
+            for m in self.meters.values():
+                m.destroy()
+            self.meters = {d: DriveMeter(self, self.app, self.human, 110, short=True) for d in drives}
+            for i, m in enumerate(self.meters.values()):
+                m.grid(row=i // 5, column=i % 5, sticky="ew", padx=self.app.sc(9),
+                       pady=(self.app.sc(8) if i >= 5 else 0, 0))
+            for i in range(5):
+                self.columnconfigure(i, weight=1 if i < len(drives) else 0, uniform="drive" if i < len(drives) else "")
+        for d, m in self.meters.items():
+            m.show(d)
+
+    def resize(self):
+        for m in self.meters.values():
+            m.resize()
 
 
 class WideTree(ttk.Treeview):
@@ -496,11 +604,11 @@ class AppsTab(ttk.Frame):
         self.filter.trace_add("write", lambda *_: self.fill())
         ttk.Entry(bar, textvariable=self.filter, width=24).pack(side="left")
         self.info = tk.StringVar(value="Programs and games on all drives. Uninstalling opens the app's own uninstaller.")
-        ttk.Label(bar, textvariable=self.info).pack(side="left", padx=app.sc(12))
         self.un_btn = app.icon(ttk.Button(bar, text="Uninstall...", command=self.uninstall, state="disabled"), "bin")
         self.un_btn.pack(side="right")
         self.show_btn = app.icon(ttk.Button(bar, text="Show in folder", command=self.show, state="disabled"), "browse")
         self.show_btn.pack(side="right", padx=app.sc(8))
+        ttk.Label(bar, textvariable=self.info).pack(side="left", padx=app.sc(12))      # last, so it gives way and not the buttons
 
         box = SortableTree(self, ("name", "size", "source", "date", "folder"), "headings")
         box.pack(fill="both", expand=True)
